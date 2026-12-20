@@ -1,0 +1,13 @@
+# Copy this to monitor.local.yaml and supply your own locations.
+locations:
+  zip_codes: []
+  pickup_radius_miles: null # Pending user preference
+price_policy:
+  currency: USD
+  standalone_msrp: null # Verify before enabling price-filtered alerts
+  max_markup: 100
+retailers:
+  costco: {shipping: true, pickup: false}
+  playstation: {shipping: true, pickup: false}
+  bestbuy: {shipping: true, pickup: true, first_party_only: true}
+  target: {shipping: true, pickup: true, first_party_only: true}
