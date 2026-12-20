@@ -1,0 +1,30 @@
+# Local settings and secrets
+.env
+.env.*
+!.env.example
+config/*.local.yaml
+config/*.local.yml
+# Runtime data (may include locations and retailer responses)
+data/
+logs/
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite*
+*.db-*
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+dist/
+build/
+*.egg-info/
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
