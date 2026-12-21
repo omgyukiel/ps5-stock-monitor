@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import re
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -109,6 +110,7 @@ class FakeLocator:
         self.fill = AsyncMock()
         self.wait_for = AsyncMock()
         self.evaluate = AsyncMock(return_value='DIV')
+        self.get_by_role = MagicMock()
 
     def filter(self, **kwargs):
         return self
@@ -122,11 +124,21 @@ class ZipSelectionTests(unittest.IsolatedAsyncioTestCase):
         fake = FakePage(page(shipping("Out of Stock", current)),
                         title="Access Denied" if blocked else "Costco")
         opener, field, submit = FakeLocator(opener_count), FakeLocator(), FakeLocator()
-        fake.get_by_role = MagicMock(side_effect=lambda role, name, **kwargs: (
-            opener if name == "Change ZIP Code" else submit if name == "Change Delivery Location"
-            else FakeLocator(0)
+        drawer, main = FakeLocator(), FakeLocator()
+        main.get_by_role.return_value = FakeLocator(0)
+        drawer.get_by_role.side_effect = lambda role, name, **kwargs: (
+            field if role == "textbox" and name == "ZIP Code" else
+            submit if role == "button" and name == "Change Delivery Location" else FakeLocator(0)
+        )
+        field.input_value = AsyncMock(return_value=ZIP)
+        fake.get_by_role = MagicMock(side_effect=lambda role, name=None, **kwargs: (
+            opener if name == "Change ZIP Code" else
+            drawer if role == "dialog" and name == "Change Delivery Location" else
+            main if role == "main" else FakeLocator(0)
         ))
-        fake.get_by_placeholder = MagicMock(return_value=field)
+        fake.get_by_placeholder = MagicMock(return_value=FakeLocator(0))
+        fake.drawer = drawer
+        fake.main = main
         fake.get_by_text = MagicMock(return_value=FakeLocator(0))
         return fake, opener, field, submit
 
@@ -135,11 +147,52 @@ class ZipSelectionTests(unittest.IsolatedAsyncioTestCase):
         result = await CostcoBrowserAdapter(fake, ZIP).select_zip(attempts=1)
         self.assertEqual(result, ZipSelection.SUBMITTED)
         opener.click.assert_awaited_once()
-        fake.get_by_placeholder.assert_called_once_with("ZIP Code", exact=True)
+        fake.get_by_placeholder.assert_not_called()
+        fake.get_by_role.assert_any_call("dialog", name="Change Delivery Location", exact=True)
+        fake.drawer.get_by_role.assert_any_call("textbox", name="ZIP Code", exact=True)
+        fake.drawer.get_by_role.assert_any_call("button", name="Change Delivery Location", exact=True)
         field.fill.assert_awaited_once_with(ZIP, timeout=5_000)
+        field.input_value.assert_awaited_once()
         submit.click.assert_awaited_once()
         fake.goto.assert_not_awaited()
         fake.reload.assert_not_awaited()
+
+    async def test_verified_accessible_zip_button_in_main(self):
+        fake, opener, field, submit = self.setup_page(opener_count=0)
+        main_zip = FakeLocator()
+        fake.main.get_by_role.return_value = main_zip
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        self.assertEqual(await adapter.select_zip(attempts=1), ZipSelection.SUBMITTED)
+        role, = fake.main.get_by_role.call_args.args
+        name = fake.main.get_by_role.call_args.kwargs["name"]
+        self.assertEqual(role, "button")
+        self.assertIsInstance(name, re.Pattern)
+        self.assertTrue(name.fullmatch("ZIP Code 00002, current delivery location"))
+        self.assertTrue(name.fullmatch("ZIP Code 00002-1234, current delivery location"))
+        main_zip.click.assert_awaited_once()
+        opener.click.assert_not_awaited()
+
+    async def test_modal_may_hide_underlying_product_but_form_still_valid(self):
+        fake, _, field, submit = self.setup_page()
+        fake.content.side_effect = [page(shipping(zip_code="00002")), '<div role="dialog">Change Delivery Location</div>']
+        self.assertEqual(await CostcoBrowserAdapter(fake, ZIP).select_zip(attempts=1), ZipSelection.SUBMITTED)
+        field.fill.assert_awaited_once()
+        submit.click.assert_awaited_once()
+
+    async def test_challenge_after_opening_prevents_filling(self):
+        fake, _, field, submit = self.setup_page()
+        fake.title.side_effect = ["Costco", "Access Denied"]
+        self.assertEqual(await CostcoBrowserAdapter(fake, ZIP).select_zip(attempts=1), ZipSelection.STOPPED)
+        field.fill.assert_not_awaited()
+        submit.click.assert_not_awaited()
+
+    async def test_unretained_zip_value_prevents_submission(self):
+        fake, _, field, submit = self.setup_page()
+        field.input_value.return_value = ""
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        self.assertEqual(await adapter.select_zip(attempts=1), ZipSelection.MANUAL_REQUIRED)
+        submit.click.assert_not_awaited()
+        self.assertIn("did not retain configured value", adapter.selection_diagnostic)
 
     async def test_ambiguous_control_falls_back_without_clicking(self):
         fake, opener, field, submit = self.setup_page(opener_count=2)

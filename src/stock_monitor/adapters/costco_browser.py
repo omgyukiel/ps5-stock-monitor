@@ -126,6 +126,15 @@ class CostcoBrowserAdapter:
             self.selection_diagnostic = "opener: exact accessible Change ZIP Code button"
             return role_button
 
+        # Verified on the live public listing: the header and product card
+        # expose identical accessible names. Restrict to the main landmark.
+        delivery_button = self._page.get_by_role("main").get_by_role(
+            "button", name=re.compile(r"^ZIP Code [0-9]{5}(?:-[0-9]{4})?, current delivery location$", re.I),
+        ).filter(visible=True)
+        if await delivery_button.count() == 1:
+            self.selection_diagnostic = "opener: accessible delivery ZIP button in main"
+            return delivery_button
+
         text_button = self._page.get_by_text("Change ZIP Code", exact=True).filter(visible=True)
         text_count = await text_button.count()
         if text_count == 1:
@@ -203,11 +212,23 @@ class CostcoBrowserAdapter:
                 return ZipSelection.MANUAL_REQUIRED
 
             phase = "waiting for visible ZIP drawer"
-            field = self._page.get_by_placeholder("ZIP Code", exact=True).filter(visible=True)
-            submit = self._page.get_by_role(
+            drawer = self._page.get_by_role(
+                "dialog", name="Change Delivery Location", exact=True,
+            ).filter(visible=True)
+            await drawer.wait_for(state="visible", timeout=5_000)
+            if await drawer.count() != 1:
+                self.selection_diagnostic = "delivery drawer not unique"
+                return ZipSelection.MANUAL_REQUIRED
+
+            # Live DOM inspection: ZIP Code is an associated HTML label,
+            # not a placeholder. Scope both controls to the named dialog.
+            phase = "locating labeled ZIP textbox"
+            field = drawer.get_by_role("textbox", name="ZIP Code", exact=True).filter(visible=True)
+            await field.wait_for(state="visible", timeout=5_000)
+            phase = "locating delivery submit button"
+            submit = drawer.get_by_role(
                 "button", name="Change Delivery Location", exact=True
             ).filter(visible=True)
-            await field.wait_for(state="visible", timeout=5_000)
             await submit.wait_for(state="visible", timeout=5_000)
             field_count, submit_count = await field.count(), await submit.count()
             if field_count != 1 or submit_count != 1:
@@ -216,11 +237,19 @@ class CostcoBrowserAdapter:
                 )
                 return ZipSelection.MANUAL_REQUIRED
             status = await self._snapshot()
-            if status.status is not ProbeStatus.PARSED or not is_listing_url(self._page.url):
+            # A modal may hide the underlying listing from the accessibility
+            # tree. It was identified before opening; require the same URL,
+            # no detected challenge/error, and the verified dialog above.
+            if (status.status not in (ProbeStatus.PARSED, ProbeStatus.UNRECOGNIZED_PRODUCT)
+                    or not is_listing_url(self._page.url)):
                 self.selection_diagnostic = "listing not recognized after opening drawer"
                 return ZipSelection.STOPPED
             phase = "filling ZIP field"
             await field.fill(self._zip_code, timeout=5_000)
+            phase = "verifying ZIP field value"
+            if await field.input_value(timeout=5_000) != self._zip_code:
+                self.selection_diagnostic = "ZIP field did not retain configured value"
+                return ZipSelection.MANUAL_REQUIRED
             phase = "submitting delivery form"
             await submit.click(timeout=5_000)
             self.selection_diagnostic += "; ZIP drawer submitted"
