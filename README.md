@@ -13,19 +13,31 @@ A Python inventory monitor for new PS5 Slim disc consoles and approved bundles, 
 
 Shipping is preferred. Best Buy and Target alerts must identify first-party sellers and new disc consoles; the price ceiling is verified console MSRP plus $100 USD (before tax). Costco and PlayStation Direct use the specified official listings. Any missing or ambiguous seller, condition, or required price evidence must not produce a purchase alert.
 
-## Architecture (proposed)
+## Architecture
 
 Async Python monitor, HTTPX for permitted retailer requests, retailer-specific adapters, tri-state inventory observations, SQLite for durable state and alert delivery, and Pushover notifications. Start with a retailer feasibility spike and one end-to-end integration before expanding.
 
-The [retailer feasibility research](docs/retailer-research.md) identifies Best Buy's documented API as the first candidate. Automated integrations for the remaining retailers are pending authorized access. The verified US MSRP baseline is $649.99 (effective April 2, 2026); the standalone price ceiling is $749.99. Pickup radius is 25 miles. Live API behavior and source-specific terms remain to be validated; no checkout automation.
+The [retailer feasibility research](docs/retailer-research.md) identifies Best Buy's documented API as a candidate, but key registration is currently blocked and Query Builder requires a key. No live retailer adapter is enabled; use existing restock alerts while authorized data sources are investigated. The verified US MSRP baseline is $649.99 (effective April 2, 2026); the standalone price ceiling is $749.99. Pickup radius is 25 miles. Live API behavior and source-specific terms remain to be validated; no checkout automation.
 
 ## Local configuration
 
 Copy `config/monitor.example.yaml` to `config/monitor.local.yaml` and customize it. This file is ignored by Git. Store Pushover credentials and the Best Buy developer API key in a local environment file, never in the repository. Do not commit runtime databases, logs, or raw retailer responses.
 
-## Best Buy API feasibility probe
+## Install and validate configuration
 
-This is a one-shot diagnostic, not a stock monitor or Pushover integration.
+Python 3.12+ and [uv](https://docs.astral.sh/uv/) are recommended. From the project directory:
+
+```sh
+uv sync --locked
+uv run --locked stock-monitor check-config
+uv run --locked python -m unittest discover -s tests -v
+```
+
+The configuration command validates the local YAML without contacting any service or revealing the ZIP codes. The test suite is offline and uses synthetic inputs. The application package and its locked dependencies are separate from the standalone feasibility probe. See [system design](docs/design.md) for the eligibility contract.
+
+## Best Buy API feasibility probe (optional)
+
+This is a one-shot diagnostic, not a stock monitor or Pushover integration. Skip this section unless you have a legitimately issued Best Buy developer key.
 
 1. Obtain and activate an API key via the [Best Buy developer portal](https://developers.bestbuy.com/) after reviewing the API terms.
 2. Create an ignored `.env` file from `.env.example`, if it does not already exist. Set `BESTBUY_API_KEY` locally. Do not put the key in a command, chat, GitHub, or test fixture.
@@ -40,10 +52,4 @@ If using an existing Python 3.12+ virtual environment instead, install `scripts/
 
 The probe makes up to four sequential requests, one product and up to three pickup regions. It stops on error, does not retry or persist retailer API content, and omits ZIP codes, credentials, and store IDs from the diagnostic report. `online_available` is **not** proven shipping to a specific ZIP; first-party seller and location-specific shipping remain unverified. Store counts reflect API observations within the radius, not guaranteed pickup. Keep the report local and share only the minimal diagnostic status if troubleshooting.
 
-Run offline tests:
-
-```sh
-uv run --no-project --with-requirements scripts/requirements-probe.txt python -m unittest discover -s tests -v
-```
-
-Target runtime: Windows, macOS, and Linux. No background monitoring, alerts, or automated checkout yet.
+Target runtime: Windows, macOS, and Linux. No background monitoring, live inventory alerts, or automated checkout yet.

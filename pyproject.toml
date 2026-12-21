@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ps5-stock-monitor"
+version = "0.1.0"
+description = "Read-only, location-aware PS5 restock monitoring and notifications"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx==0.28.1",
+    "PyYAML==6.0.3",
+    "python-dotenv==1.2.2",
+    "pydantic==2.13.4",
+]
+
+[project.scripts]
+stock-monitor = "stock_monitor.cli:entrypoint"
+
+[tool.setuptools.packages.find]
+where = ["src"]

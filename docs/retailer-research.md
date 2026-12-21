@@ -1,6 +1,6 @@
 # Retailer feasibility spike
 
-Research date: 2026-12-20 (US). Status: documentation verified; live authenticated integration pending.
+Research date: 2026-12-20 (US). Status: documented interface verified; Best Buy registration blocked, live authenticated integration deferred.
 
 ## Requirements and outcome
 
@@ -10,7 +10,7 @@ Sony's [April 2, 2026 US price update](https://blog.playstation.com/2026/03/27/n
 
 | Retailer | Product identity | Candidate data source | Decision |
 |---|---|---|---|
-| Best Buy | First-party SKU 6646419; model 1000049888 | Documented Products and Stores APIs | First authenticated probe |
+| Best Buy | First-party SKU 6646419; model 1000049888 | Documented Products and Stores APIs | Registration blocked; diagnostic probe available if authorized key becomes available |
 | Target | TCIN 90188801 | Official product page / app; no suitable authorized consumer inventory API identified | Use retailer alerts when offered; automated adapter pending authorized access |
 | Costco | Item 1792105 (disc console + extra controller) | Official product page; no suitable authorized consumer shipping inventory API identified | External alerts / manual purchase; automated adapter pending authorization |
 | PlayStation Direct | New Console 1 TB with disc drive, exact US product URL | Official product page; no suitable authorized inventory API identified | External alerts / manual purchase; automated adapter pending authorization |
@@ -26,6 +26,10 @@ Official references:
 - [Developer portal / API registration](https://developers.bestbuy.com/)
 - [Products and Stores API documentation](https://bestbuyapis.github.io/api-documentation/) (Getting Started, Products > Availability, Stores > In-Store Availability)
 - [API terms and operational policy](https://developer.bestbuy.com/legal)
+
+### Registration status
+
+A developer registration attempt was rejected because free and educational email domains are not currently accepted. The [official Query Builder](https://bestbuyapis.github.io/bby-query-builder/#/productSearch) has an API-key input and uses the same developer API; it is not an unauthenticated feed. Do not use a borrowed, embedded, or leaked key, or an employer address without permission. Keep the authenticated probe dormant pending a legitimately issued key. The application must remain useful for local configuration and notification testing without that key.
 
 ### Proposed read-only requests
 
@@ -73,4 +77,4 @@ The probe is diagnostic only. No purchases, scheduled polling, Pushover alerts o
 
 Keep TrackaLacker running while the custom monitor is built. [TrackaLacker's own guidance](https://www.trackalacker.com/help/notification-channels) prioritizes app push and supports browser/email backup. Use retailer-provided alerts where available. A third-party data service would need independently verified authority, freshness, first-party/condition/location semantics and acceptable cost before integration.
 
-Proceed with Best Buy as the first *candidate* adapter. If API key issuance fails or the data cannot reliably establish our criteria, do not silently switch to an undocumented endpoint; evaluate a permitted provider or revise the scope. Continue with configuration/domain design and Pushover integration only after clarifying this risk. No retailer-specific automated coverage has been validated yet.
+Best Buy key issuance is currently blocked. Keep the documented probe, but do not implement or activate authenticated polling until access is available. A keyless, authorized inventory source is a separate feasibility question. Continue with source-independent configuration, domain design and phone-notification testing. For immediate alerts use the TrackaLacker app and retailer notifications where offered. Pushover's [official email gateway](https://pushover.net/apps) can relay opted-in notification emails as a backup; forwarding does not improve inventory detection or prove availability. No retailer-specific automated coverage has been validated yet.
