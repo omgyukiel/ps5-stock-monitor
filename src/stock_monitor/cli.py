@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 
+from .adapters.playstation import PlayStationAdapter, ProbeStatus
 from .config import ConfigError, load_config, load_pushover_credentials
 from .notifications import DeliveryStatus, PushoverClient, PushoverMessage
 from .simulation import run_simulation
@@ -26,6 +27,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Intentionally test a high-priority message that bypasses Pushover quiet hours",
     )
     sub.add_parser("simulate", help="Exercise stock transitions with invented data, offline")
+    probe = sub.add_parser("probe-playstation", help="One experimental public listing request; no alerts")
+    probe.add_argument(
+        "--acknowledge-site-terms", action="store_true",
+        help="Acknowledge the retailer restricts automated access; no bypass or retries",
+    )
     return parser
 
 
@@ -60,6 +66,31 @@ async def notify_test(env_file: Path, high_priority: bool) -> int:
     return 1
 
 
+async def probe_playstation(acknowledged: bool) -> int:
+    if not acknowledged:
+        print("The retailer restricts automated monitoring. Review its terms before proceeding.")
+        print("This experimental one-shot probe requires --acknowledge-site-terms.")
+        return 2
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+    async with httpx.AsyncClient(follow_redirects=False) as client:
+        result = await PlayStationAdapter(client).probe()
+    print("PlayStation Direct public listing diagnostic (no stock alert).")
+    print(f"Request result: {result.status.value}")
+    if result.http_status is not None:
+        print(f"HTTP status: {result.http_status}")
+    print(f"Product page identity matched: {result.observation.correct_product is True}")
+    print(f"Matching structured offers: {result.structured_offer_count}")
+    print(f"Restock wording present in HTML: {result.restock_marker}")
+    print(f"Add-to-cart button markup present: {result.cart_button_marker}")
+    print(f"Online availability evidence: {result.observation.availability.value}")
+    print("Delivery availability is not verified. No ZIPs, credentials, or notifications used.")
+    if result.status is not ProbeStatus.PARSED:
+        print("Stopped after one attempt; no retry or alternate endpoint.")
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "check-config":
@@ -75,6 +106,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Standalone price ceiling: ${ceiling:.2f}" if ceiling is not None else "Standalone price ceiling unset; price-filtered alerts disabled.")
         print(f"Configured retailers: {len(config.retailers)} (not live integrations)")
         return 0
+    if args.command == "probe-playstation":
+        return asyncio.run(probe_playstation(args.acknowledge_site_terms))
     if args.command == "simulate":
         run_simulation()
         return 0

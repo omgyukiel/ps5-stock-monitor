@@ -9,7 +9,7 @@ Windows, macOS and Linux should run the same code. A later VPS will run a single
 ## Architecture and boundaries
 
 ```
-authorized retailer adapter (pending) -> StockObservation
+retailer adapter (experimental PS probe) -> StockObservation
                                              |
                                              v
                                    freshness + scope + policy
@@ -24,7 +24,7 @@ authorized retailer adapter (pending) -> StockObservation
                                   Pushover sender (phone tested)
 ```
 
-Use a modular monolith. HTTPX clients should be persistent for each vendor with bounded timeouts, no secret-bearing request URLs in logs, and conservative per-vendor rate handling. Keep network I/O separate from domain policy; use synthetic transports for tests. Do not build production polling on an unverified endpoint.
+Use a modular monolith. HTTPX clients should be persistent for each vendor with bounded timeouts, no secret-bearing request URLs in logs, and conservative per-vendor rate handling. Keep network I/O separate from domain policy; use synthetic transports for tests. The experimental PlayStation adapter is an explicit one-shot probe of a public product URL, not an authorized inventory feed or a production poller. Do not activate production polling on an unverified endpoint.
 
 ## Domain invariants
 
@@ -60,4 +60,4 @@ Best Buy's API terms limit storing its response content. Do not build an indefin
 4. Offline transitions: synthetic observations produce and suppress alert candidates. Live vertical slice remains pending: only validated observations from permitted sources can be dispatched. Add bounded polling, durable deduplication/outbox where permitted, and health reporting after a real source is validated.
 5. Deployment: local reliability and Windows validation before a Linux Docker/VPS deployment.
 
-The repository implements normalized models, eligibility, an independent Pushover sender, a user-invoked phone test and an offline transition simulation. It does not start a stock monitor or claim real inventory results.
+The repository implements normalized models, eligibility, an independent Pushover sender, a user-invoked phone test and an offline transition simulation. An experimental PlayStation public listing diagnostic is available but does not start a stock monitor, verify shipping or send purchase alerts.

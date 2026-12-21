@@ -17,7 +17,7 @@ Shipping is preferred. Best Buy and Target alerts must identify first-party sell
 
 Async Python monitor, HTTPX for permitted retailer requests, retailer-specific adapters, tri-state inventory observations, planned SQLite persistence for durable state and alert delivery (where permitted), and Pushover notifications. Start with a retailer feasibility spike and one end-to-end integration before expanding.
 
-The [retailer feasibility research](docs/retailer-research.md) identifies Best Buy's documented API as a candidate, but key registration is currently blocked and Query Builder requires a key. No live retailer adapter is enabled; use existing restock alerts while authorized data sources are investigated. The verified US MSRP baseline is $649.99 (effective April 2, 2026); the standalone price ceiling is $749.99. Pickup radius is 25 miles. Live API behavior and source-specific terms remain to be validated; no checkout automation.
+The [retailer feasibility research](docs/retailer-research.md) identifies Best Buy's documented API as a candidate, but key registration is currently blocked and Query Builder requires a key. No background inventory polling is enabled; the experimental PlayStation Direct adapter supports a one-shot public listing diagnostic. Use existing native restock alerts independently while validating usable data sources. The verified US MSRP baseline is $649.99 (effective April 2, 2026); the standalone price ceiling is $749.99. Pickup radius is 25 miles. Live API behavior and source-specific terms remain to be validated; no checkout automation.
 
 ## Local configuration
 
@@ -59,6 +59,18 @@ The simulation uses invented observations, not the user's private configuration 
 
 The transition gate creates **candidates**, not sent notifications. It is in-memory and does not survive restarts. The simulation makes no network requests or phone notifications. An authorized retailer integration, source validation and durable delivery semantics are still required before running a real monitor.
 
+## PlayStation Direct public listing diagnostic (experimental)
+
+The site publishes a product page without a developer key. The store's [terms](https://direct.playstation.com/en-us/terms-of-service) incorporate the [general website terms](https://www.playstation.com/en-us/legal/website-terms-of-use/), which restrict automated monitoring. The project owner has accepted the risk of proceeding with a narrowly scoped diagnostic; that does not grant retailer permission. Prefer a permitted feed if available.
+
+```sh
+uv run --locked stock-monitor probe-playstation --acknowledge-site-terms
+```
+
+One HTTPX GET to the pinned public product URL. No API key, ZIP, sign-in, private endpoint, browser impersonation, redirects, or automatic retries. Stop on blocks, throttling, waiting rooms, or unexpected responses. No raw HTML is retained. The output distinguishes matched product identity, matching structured offers, and text/button clues. HTML clues alone are not enough to declare available or unavailable stock: JavaScript and CSS may change what a real shopper sees. A matching unambiguous structured offer yields at most a listing-level online signal, not proof of delivery. The current purchase policy rejects that signal as unverified fulfillment. There is no Pushover alert or scheduled polling attached.
+
+The parser has passed offline tests using invented HTML; actual retailer HTTP responses/markup have not been validated from the user's PC. Report the diagnostic status only. Do not share credentials, ZIP codes, or entire HTML responses.
+
 ## Best Buy API feasibility probe (optional)
 
 This is a one-shot diagnostic, not a stock monitor or Pushover integration. Skip this section unless you have a legitimately issued Best Buy developer key.
@@ -76,4 +88,4 @@ If using an existing Python 3.12+ virtual environment instead, install `scripts/
 
 The probe makes up to four sequential requests, one product and up to three pickup regions. It stops on error, does not retry or persist retailer API content, and omits ZIP codes, credentials, and store IDs from the diagnostic report. `online_available` is **not** proven shipping to a specific ZIP; first-party seller and location-specific shipping remain unverified. Store counts reflect API observations within the radius, not guaranteed pickup. Keep the report local and share only the minimal diagnostic status if troubleshooting.
 
-Target runtime: Windows, macOS, and Linux. No background monitoring, live inventory alerts, or automated checkout yet.
+Target runtime: Windows, macOS, and Linux. No background monitoring, purchase-ready inventory alerts, or automated checkout yet.
