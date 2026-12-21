@@ -38,20 +38,14 @@ The example intentionally has empty ZIP lists; it is not ready to watch regional
 
 ### Upgrading the experimental version
 
-The old `locations`, `price_policy`, shipping/pickup flags, and ZIP-specific environment fields have been retired. Do not overwrite the existing private file blindly. For example, in Git Bash:
+The old `locations`, `price_policy`, shipping/pickup flags, and ZIP-specific environment fields have been retired. Keep a backup of your old private settings outside the repository if needed, then update the single default file, `config/monitor.local.yaml`, using the example as a reference. Existing Pushover and source identifiers in `.env` still work; regional settings now come only from YAML. Copy your desired ZIPs from your previous private settings, not from a public example. The obsolete `BESTBUY_API_KEY`, `TARGET_INVENTORY_ZIPS`, and `BESTBUY_BROWSER_STORES` variables are no longer read. Best Buy always uses the first returned store in the production workflow.
 
 ```bash
-cp -n config/monitor.example.yaml config/monitor.production.local.yaml
+uv run --locked stock-monitor check-config
+uv run --locked --extra browser stock-monitor watch
 ```
 
-Edit the new ignored file with your own ZIPs and intervals. Existing Pushover and source identifiers in `.env` still work; regional settings now come only from YAML. Copy the desired ZIPs from your previous private settings, not from a public example. The obsolete `BESTBUY_API_KEY`, `TARGET_INVENTORY_ZIPS`, and `BESTBUY_BROWSER_STORES` variables are no longer read. Best Buy now always uses the first returned store in the production workflow.
-
-```bash
-uv run --locked stock-monitor check-config --config config/monitor.production.local.yaml
-uv run --locked --extra browser stock-monitor watch --config config/monitor.production.local.yaml
-```
-
-Once verified, back up your previous local file and rename the new file to `monitor.local.yaml` if you want the shorter default command. The app never edits your local YAML or environment. All `*.local.yaml` and `*.local.yml` files under `config/`, `.env`, logs and runtime data are ignored by Git.
+The app never edits your local YAML or environment. All `*.local.yaml` and `*.local.yml` files under `config/`, `.env`, logs and runtime data are ignored by Git.
 
 ## Run the monitor
 
