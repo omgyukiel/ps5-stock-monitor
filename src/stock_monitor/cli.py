@@ -12,12 +12,14 @@ from .adapters.costco import CostcoAdapter, CostcoProbeResult
 from .adapters.costco_browser import CostcoBrowserAdapter, ZipSelection, ready
 from .adapters.costco_inventory import CostcoInventoryAdapter
 from .adapters.playstation import PlayStationAdapter, ProbeStatus
+from .adapters.playstation_inventory import PlayStationInventoryAdapter
 from .config import ConfigError, load_config, load_costco_inventory_client_id, load_pushover_credentials
 from .costco_watch import CostcoRegionMonitor, watch_costco, watch_costco_regions
-from .costco_inventory_watch import watch_costco_inventory
+from .costco_inventory_watch import validate_inventory_interval_range, watch_costco_inventory
 from .models import Vendor
 from .notifications import DeliveryStatus, PushoverClient, PushoverMessage
 from .playstation_watch import watch_playstation
+from .playstation_inventory_watch import watch_playstation_inventory
 from .polling import DEFAULT_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, validate_interval
 from .simulation import run_simulation
 
@@ -66,6 +68,18 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--env-file", type=Path, default=Path(".env"))
     watch.add_argument("--high-priority", action="store_true",
                        help="Explicitly allow Pushover quiet-hour override")
+    for command, description in (
+        ("probe-playstation-inventory", "Check PlayStation Direct JSON inventory once; no alerts"),
+        ("watch-playstation-inventory", "Watch PlayStation Direct JSON inventory and send status alerts"),
+    ):
+        ps_inventory = sub.add_parser(command, help=description)
+        ps_inventory.add_argument("--confirm-permitted-access", action="store_true",
+                                  help="Confirm permission for this source and automated usage")
+        if command.startswith("watch"):
+            add_interval_argument(ps_inventory, Vendor.PLAYSTATION)
+            ps_inventory.add_argument("--config", type=Path, default=None)
+            ps_inventory.add_argument("--env-file", type=Path, default=Path(".env"))
+            ps_inventory.add_argument("--high-priority", action="store_true")
     costco_probe = sub.add_parser("probe-costco", help="One experimental Costco bundle request; no alerts")
     costco_probe.add_argument("--acknowledge-site-terms", action="store_true")
     costco_probe.add_argument("--config", type=Path, default=Path("config/monitor.local.yaml"))
@@ -84,10 +98,17 @@ def build_parser() -> argparse.ArgumentParser:
                                help="Confirm Costco permits automated access to this source and your usage")
         inventory.add_argument("--env-file", type=Path, default=Path(".env"))
         if command.startswith("watch"):
-            add_interval_argument(inventory, Vendor.COSTCO)
+            cadence = inventory.add_mutually_exclusive_group()
+            add_interval_argument(cadence, Vendor.COSTCO)
+            cadence.add_argument("--interval-range", nargs=2, type=int, metavar=("MIN", "MAX"),
+                                 help="Permitted random seconds between completed checks (minimum 20)")
             inventory.add_argument("--config", type=Path, default=None,
                                    help="Optional existing YAML for the polling interval")
             inventory.add_argument("--high-priority", action="store_true")
+    inventory_test = sub.add_parser("test-costco-inventory-notification",
+                                    help="Send one labeled TEST phone alert using synthetic Costco inventory")
+    inventory_test.add_argument("--env-file", type=Path, default=Path(".env"))
+    inventory_test.add_argument("--high-priority", action="store_true")
     for command, help_text in (
         ("probe-costco-browser", "Render a signed-out Costco page and check one selected delivery region"),
         ("watch-costco-browser", "Watch one user-selected Costco delivery region in a dedicated browser"),
@@ -173,8 +194,30 @@ async def probe_playstation(acknowledged: bool) -> int:
     return 0
 
 
-async def run_playstation_watch(args: argparse.Namespace) -> int:
-    if not args.acknowledge_site_terms:
+async def probe_playstation_inventory(confirmed: bool) -> int:
+    if not confirmed:
+        print("Established permission is required; use --confirm-permitted-access only if authorized.")
+        return 2
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+    async with httpx.AsyncClient(follow_redirects=False) as client:
+        result = await PlayStationInventoryAdapter(client).probe()
+    print("PlayStation Direct experimental inventory diagnostic (no notification).")
+    print(f"Request result: {result.status.value}")
+    print(f"Availability: {result.availability.value}")
+    if result.stock_status is not None:
+        print(f"Stock status: {result.stock_status}")
+    if result.http_status is not None:
+        print(f"HTTP status: {result.http_status}")
+    print("Delivery eligibility is unverified. No retries or alternate endpoints.")
+    return int(result.status is not ProbeStatus.PARSED)
+
+
+async def run_playstation_watch(args: argparse.Namespace, *, inventory: bool = False) -> int:
+    if inventory and not args.confirm_permitted_access:
+        print("Established permission is required; use --confirm-permitted-access only if authorized.")
+        return 2
+    if not inventory and not args.acknowledge_site_terms:
         print("The retailer restricts automated monitoring; --acknowledge-site-terms is required.")
         return 2
     if not valid_interval_override(Vendor.PLAYSTATION, args.interval):
@@ -192,12 +235,17 @@ async def run_playstation_watch(args: argparse.Namespace) -> int:
         return 2
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.CRITICAL)
-    print("Experimental PlayStation listing watcher. Possible-restock alerts only; "
+    print(f"Experimental PlayStation {'inventory' if inventory else 'listing'} watcher. Possible-restock alerts; "
           f"shipping is unverified. Interval: {interval}s after completion. Press Ctrl+C to stop.", flush=True)
     async with (
         httpx.AsyncClient(follow_redirects=False) as retailer_http,
         httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as push_http,
     ):
+        if inventory:
+            return await watch_playstation_inventory(
+                PlayStationInventoryAdapter(retailer_http), PushoverClient(push_http, credentials),
+                interval_seconds=interval, high_priority=args.high_priority,
+            )
         return await watch_playstation(
             PlayStationAdapter(retailer_http), PushoverClient(push_http, credentials),
             interval_seconds=interval, high_priority=args.high_priority,
@@ -253,6 +301,13 @@ async def run_costco_inventory(args: argparse.Namespace, *, watch: bool) -> int:
     if watch:
         if not valid_interval_override(Vendor.COSTCO, args.interval):
             return 2
+        interval_range = None
+        if args.interval_range is not None:
+            try:
+                interval_range = validate_inventory_interval_range(tuple(args.interval_range))
+            except ValueError as exc:
+                print(str(exc))
+                return 2
         try:
             config_path = args.config or Path("config/monitor.local.yaml")
             if args.config is not None or config_path.exists():
@@ -269,14 +324,15 @@ async def run_costco_inventory(args: argparse.Namespace, *, watch: bool) -> int:
     async with httpx.AsyncClient(follow_redirects=False) as retailer_http:
         adapter = CostcoInventoryAdapter(retailer_http, client_id)
         if watch:
+            cadence_label = f"{interval_range[0]}–{interval_range[1]}s (random)" if interval_range else f"{interval}s"
             print("Experimental Costco inventory stock alerts. Delivery eligibility is unverified. "
-                  f"Interval: {interval}s after completion. Press Ctrl+C to stop.", flush=True)
+                  f"Interval: {cadence_label} after completion. Press Ctrl+C to stop.", flush=True)
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False,
             ) as push_http:
                 return await watch_costco_inventory(
                     adapter, PushoverClient(push_http, credentials),
-                    interval_seconds=interval, high_priority=args.high_priority,
+                    interval_seconds=interval, interval_range=interval_range, high_priority=args.high_priority,
                 )
         result = await adapter.probe()
 
@@ -289,6 +345,33 @@ async def run_costco_inventory(args: argparse.Namespace, *, watch: bool) -> int:
         print(f"Validation: {result.reason.value}")
     print("No ZIP or delivery eligibility verified. No retries or alternate endpoints.")
     return int(result.status is not ProbeStatus.PARSED)
+
+
+async def test_costco_inventory_notification(args: argparse.Namespace) -> int:
+    try:
+        credentials = load_pushover_credentials(args.env_file)
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}")
+        return 2
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+
+    def synthetic_inventory(_request):
+        return httpx.Response(200, json={
+            "isAvailable": True, "itemNumber": "1792105", "viewTaskName": "AjaxActionResponse",
+            "errorParam": {}, "backorderType": "0", "inventoryFlag": "0",
+        }, headers={"Content-Type": "text/html;charset=UTF-8"})
+
+    print("TEST ONLY: synthetic Costco inventory; one real Pushover test notification.", flush=True)
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(synthetic_inventory)) as retailer_http,
+        httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as push_http,
+    ):
+        return await watch_costco_inventory(
+            CostcoInventoryAdapter(retailer_http, "synthetic-test-id"),
+            PushoverClient(push_http, credentials), checks=1, high_priority=args.high_priority,
+            test_notification=True,
+        )
 
 
 def print_costco_diagnostic(result: CostcoProbeResult, *, browser: bool = False) -> None:
@@ -459,9 +542,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "probe-playstation":
         return asyncio.run(probe_playstation(args.acknowledge_site_terms))
-    if args.command == "watch-playstation":
+    if args.command == "probe-playstation-inventory":
+        return asyncio.run(probe_playstation_inventory(args.confirm_permitted_access))
+    if args.command in {"watch-playstation", "watch-playstation-inventory"}:
         try:
-            return asyncio.run(run_playstation_watch(args))
+            return asyncio.run(run_playstation_watch(args, inventory=args.command == "watch-playstation-inventory"))
         except KeyboardInterrupt:
             print("Watcher stopped.")
             return 0
@@ -477,6 +562,8 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             print("Inventory watcher stopped.")
             return 0
+    if args.command == "test-costco-inventory-notification":
+        return asyncio.run(test_costco_inventory_notification(args))
     if args.command in {"probe-costco-browser", "watch-costco-browser"}:
         try:
             return asyncio.run(run_costco_browser(args, watch=args.command == "watch-costco-browser"))

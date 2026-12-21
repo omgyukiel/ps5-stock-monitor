@@ -39,7 +39,7 @@ async def watch_listing(
     probe: Callable[[], Awaitable[R]], notifier: PushoverClient,
     *, vendor: Vendor, retailer: str, usable: Callable[[R], bool], details: Callable[[R], str],
     message: Callable[[R], PushoverMessage], interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
-    checks: int | None = None,
+    checks: int | None = None, next_interval: Callable[[], int] | None = None,
 ) -> int:
     validate_interval(vendor, interval_seconds)
     gate = ListingEpisode()
@@ -66,5 +66,5 @@ async def watch_listing(
             print("Possible-restock notification accepted by Pushover.", flush=True)
         completed += 1
         if checks is None or completed < checks:
-            await asyncio.sleep(interval_seconds)
+            await asyncio.sleep(next_interval() if next_interval is not None else interval_seconds)
     return 0

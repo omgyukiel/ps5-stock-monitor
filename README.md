@@ -91,6 +91,34 @@ Uses the existing private Pushover credentials and the PlayStation interval from
 
 This is deliberately a separate advisory signal rather than verified inventory or shipping: static HTML may contain hidden CSS states, new site markup may be missed, and the first positive has not been validated live. Normal notification priority is default; `--high-priority` opts into a quiet-hours override. If the watcher restarts while the same offer is present it may send again, because episode state is in-memory. No automatic purchasing or delivery claim. Review the site's restrictions before running; the acknowledgment does not grant permission.
 
+## PlayStation Direct JSON inventory (experimental)
+
+The JSON adapter is independent of `probe-playstation` and `watch-playstation`, which retain their HTML behavior.
+The owner provided a specimen from the anonymous product-list endpoint with exact code `1000049888` (disc console,
+1 TB). The parser requires one matching product with `validProductCode: true` and a well-formed stock status token
+at `products[].stock.stockLevelStatus`; unrelated products and pagination counters do not determine stock.
+
+Only after permission for this exact source and cadence is established, use a one-shot test:
+
+```powershell
+curl.exe -i "https://api.direct.playstation.com/commercewebservices/ps-direct-us/users/anonymous/products/productList?fields=BASIC&productCodes=1000049888"
+uv run --locked stock-monitor probe-playstation-inventory --confirm-permitted-access
+```
+
+The probe is independent of Pushover. To watch continuously if permitted:
+
+```powershell
+uv run --locked stock-monitor watch-playstation-inventory --confirm-permitted-access
+```
+
+It retains the PlayStation polling configuration and minimum 60 seconds between completed checks. Exactly
+`outOfStock` re-arms the notification; `inStock` reports stock. A different syntactically valid status token sends
+one unfamiliar-status advisory rather than claiming stock. Positive and unfamiliar signals share one episode until
+the next validated `outOfStock`. Malformed responses, wrong/duplicate product codes, HTTP failures, redirects,
+access restrictions and throttling stop without alerting or retries; they never re-arm. No delivery eligibility or
+checkout availability is guaranteed. The HTML watcher remains available as a separate manual fallback, not an
+automatic retry after restrictions. This adapter has offline tests but no live validation by the implementation.
+
 ## Experimental Costco bundle diagnostic and watcher
 
 Costco is shipping-only for this project. [Costco's site terms](https://www.costco.com/f/-/terms-and-conditions-of-use) restrict automated data gathering and software interaction without prior written consent. As with the PlayStation prototype, the explicit acknowledgment reflects awareness of the restriction, not retailer permission. Do not bypass blocks or rate limits.
@@ -139,10 +167,29 @@ uv run --locked stock-monitor watch-costco-inventory --confirm-permitted-access
 The watcher uses the existing Pushover `.env` credentials and one reusable HTTPX client for the retailer. It uses
 the Costco interval in `config/monitor.local.yaml` if present (or `--config PATH`), otherwise 60 seconds. An
 explicit `--interval 30` overrides that setting, subject to the existing 30-second minimum and any stricter source
-permission. A new ZIP configuration is not required; when an existing YAML is used it is validated normally but its
+permission. For the explicitly permitted inventory-only 20–25-second cadence, run instead:
+
+```powershell
+uv run --locked stock-monitor watch-costco-inventory --confirm-permitted-access --interval-range 20 25
+```
+
+This overrides the YAML interval for this run, drawing a fresh integer delay between 20 and 25 seconds after each
+completed check. It does not alter any other adapter's cadence. Only use this range if authorized for this source.
+To exercise the notification pipeline without a live retailer request, run:
+
+```powershell
+uv run --locked stock-monitor test-costco-inventory-notification
+```
+
+This feeds a synthetic in-stock response through the real inventory adapter and watcher, then makes one real Pushover
+send labeled TEST. It does not read the Costco client ID or contact Costco.
+
+A new ZIP configuration is not required; when an existing YAML is used it is validated normally but its
 ZIPs are not used by this adapter. Do not run other Costco watchers concurrently with this experiment.
 
-Validation requires HTTP 200, a bounded JSON response with a JSON media type, the expected item and response task,
+Validation requires HTTP 200, a bounded strictly parsed JSON response with a JSON media type or the observed
+Costco `text/html;charset=UTF-8` label, the expected item and response task. Real HTML error pages fail JSON parsing.
+Validation also requires
 an empty `errorParam` object, the observed string flags `backorderType: "0"` and `inventoryFlag: "0"`, and a
 strict JSON boolean `isAvailable`. The flags are checked against the observed response shape because their semantics
 are unverified; they are not interpreted as stock levels. On validated responses the sole availability signal is

@@ -1,6 +1,7 @@
 """Offline transport, validation, stock episodes, and CLI safety checks."""
 
 import contextlib
+import json
 import io
 import os
 import tempfile
@@ -48,6 +49,21 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.availability, expected)
             self.assertNotIn(CLIENT_ID, repr(result))
 
+    async def test_json_labeled_html_matches_observed_costco_response(self):
+        for value, expected in ((True, Availability.IN_STOCK), (False, Availability.OUT_OF_STOCK)):
+            result = await self.probe(lambda _: httpx.Response(
+                200, content=json.dumps(specimen(available=value), indent=4),
+                headers={"Content-Type": "text/html;charset=UTF-8"},
+            ))
+            self.assertEqual(result.status, ProbeStatus.PARSED)
+            self.assertEqual(result.availability, expected)
+        result = await self.probe(lambda _: httpx.Response(
+            200, content=json.dumps(specimen(available="false")),
+            headers={"Content-Type": "text/html;charset=UTF-8"},
+        ))
+        self.assertEqual(result.status, ProbeStatus.INVALID_INVENTORY)
+        self.assertEqual(result.availability, Availability.UNKNOWN)
+
     async def test_invalid_response_never_becomes_stock_evidence(self):
         cases = [
             None, [], {}, specimen(item="other", available=True),
@@ -75,7 +91,9 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
             (httpx.Response(429), ProbeStatus.HTTP_ERROR),
             (httpx.Response(302, headers={"Location": "https://example.com/"}), ProbeStatus.HTTP_ERROR),
             (httpx.Response(500), ProbeStatus.HTTP_ERROR),
-            (httpx.Response(200, text="<html>Access denied</html>"), ProbeStatus.NON_JSON),
+            (httpx.Response(200, text="<html>Access denied</html>",
+                            headers={"Content-Type": "text/html;charset=UTF-8"}), ProbeStatus.INVALID_JSON),
+            (httpx.Response(200, text="unexpected response"), ProbeStatus.NON_JSON),
             (httpx.Response(200, content=b"{", headers={"Content-Type": "application/json"}), ProbeStatus.INVALID_JSON),
             (httpx.Response(200, content=b'{"isAvailable": true, "isAvailable": false}',
                             headers={"Content-Type": "application/json"}), ProbeStatus.INVALID_JSON),
@@ -117,7 +135,7 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class InventoryWatchTests(unittest.IsolatedAsyncioTestCase):
-    async def exercise(self, sequence, *, push_status=200):
+    async def exercise(self, sequence, *, push_status=200, interval_range=None):
         calls, messages = [], []
         queue = iter(sequence)
 
@@ -145,6 +163,7 @@ class InventoryWatchTests(unittest.IsolatedAsyncioTestCase):
                     code = await watch_costco_inventory(
                         CostcoInventoryAdapter(http, CLIENT_ID), notifier,
                         checks=len(sequence), interval_seconds=30, high_priority=True,
+                        interval_range=interval_range,
                     )
         return code, calls, messages, sleep
 
@@ -161,6 +180,7 @@ class InventoryWatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failure_stops_without_notification_or_retry(self):
         for failure in (httpx.Response(403), httpx.Response(429), httpx.Response(302),
+                        httpx.Response(200, content=b"<html>Access denied</html>", headers={"Content-Type": "text/html"}),
                         httpx.ReadTimeout("test"), "false"):
             with self.subTest(failure=failure):
                 code, calls, messages, sleep = await self.exercise([True, failure, True])
@@ -181,6 +201,15 @@ class InventoryWatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages), 1)
         self.assertEqual(sleep.await_count, 0)
 
+    async def test_authorized_random_interval_is_sampled_after_each_check(self):
+        with patch("stock_monitor.costco_inventory_watch.random.randint", side_effect=[20, 25, 22]) as draw:
+            code, calls, messages, sleep = await self.exercise([False, True, True, False], interval_range=(20, 25))
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(messages), 1)
+        self.assertEqual([call.args[0] for call in sleep.await_args_list], [20, 25, 22])
+        self.assertEqual([call.args for call in draw.call_args_list], [(20, 25)] * 3)
+
 
 class InventoryCliTests(unittest.TestCase):
     def test_no_permission_missing_id_or_invalid_interval_never_opens_client(self):
@@ -189,6 +218,10 @@ class InventoryCliTests(unittest.TestCase):
             (["watch-costco-inventory"], {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
             (["probe-costco-inventory", "--confirm-permitted-access", "--env-file", "nonexistent-test.env"], {}),
             (["watch-costco-inventory", "--confirm-permitted-access", "--interval", "29"],
+             {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
+            (["watch-costco-inventory", "--confirm-permitted-access", "--interval-range", "19", "25"],
+             {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
+            (["watch-costco-inventory", "--confirm-permitted-access", "--interval-range", "25", "20"],
              {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
         ):
             with patch.dict(os.environ, env, clear=True), patch("stock_monitor.cli.httpx.AsyncClient") as client:
@@ -246,3 +279,27 @@ class InventoryCliTests(unittest.TestCase):
                     self.assertEqual(main(["watch-costco-inventory", "--confirm-permitted-access",
                                            "--config", str(config_path), *override]), 0)
                     self.assertEqual(watch.await_args.kwargs["interval_seconds"], expected)
+
+    def test_test_notification_uses_mock_retailer_and_labeled_push_message(self):
+        messages = []
+        def push(request):
+            self.assertEqual(str(request.url), PUSHOVER_MESSAGES_URL)
+            messages.append(parse_qs(request.content.decode()))
+            return httpx.Response(200, json={"status": 1})
+
+        real_client = httpx.AsyncClient
+        def make_client(**kwargs):
+            if "transport" not in kwargs:
+                kwargs["transport"] = httpx.MockTransport(push)
+            return real_client(**kwargs)
+
+        with (patch("stock_monitor.cli.httpx.AsyncClient", side_effect=make_client),
+              patch("stock_monitor.cli.load_pushover_credentials", return_value=PushoverCredentials(
+                  app_token="test-app", user_key="test-user")),
+              patch("stock_monitor.cli.load_costco_inventory_client_id") as client_id,
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(main(["test-costco-inventory-notification"]), 0)
+        client_id.assert_not_called()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("TEST", messages[0]["title"][0])
+        self.assertIn("Synthetic", messages[0]["message"][0])
