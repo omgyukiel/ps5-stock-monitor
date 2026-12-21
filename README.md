@@ -73,30 +73,6 @@ The simulation uses invented observations, not the user's private configuration 
 
 The transition gate creates **candidates**, not sent notifications. It is in-memory and does not survive restarts. The simulation makes no network requests or phone notifications. An authorized retailer integration, source validation and durable delivery semantics are still required before running a real monitor.
 
-## PlayStation Direct public listing diagnostic (experimental)
-
-The site publishes a product page without a developer key. The store's [terms](https://direct.playstation.com/en-us/terms-of-service) incorporate the [general website terms](https://www.playstation.com/en-us/legal/website-terms-of-use/), which restrict automated monitoring. The project owner has accepted the risk of proceeding with a narrowly scoped diagnostic; that does not grant retailer permission. Prefer a permitted feed if available.
-
-```sh
-uv run --locked stock-monitor probe-playstation --acknowledge-site-terms
-```
-
-One HTTPX GET to the pinned public product URL per diagnostic invocation. No API key, ZIP, sign-in, private endpoint, browser impersonation, redirects, or automatic retries. Stop on blocks, throttling, waiting rooms, or unexpected responses. No raw HTML is retained. The output distinguishes matched product identity, matching structured offers, and text/button clues. HTML clues alone are not enough to declare available or unavailable stock: JavaScript and CSS may change what a real shopper sees. A matching unambiguous structured offer yields at most a listing-level online signal, not proof of delivery. The current purchase policy rejects that signal as unverified fulfillment. The diagnostic itself sends no Pushover alert.
-
-The project owner confirmed a live HTTP 200 with matching product identity, no matching structured offers, restock wording in raw HTML, and no cart button; the browser rendered an unavailable state. The newer product-section heuristic and positive in-stock markup still require live validation. Report the diagnostic status only. Do not share credentials, ZIP codes, or entire HTML responses.
-
-## Experimental PlayStation Direct foreground watcher
-
-After running the diagnostic, if it reports a matched product section and `unavailable_indicator` (or a matching structured offer), the opt-in watcher can observe changes:
-
-```sh
-uv run --locked stock-monitor watch-playstation --acknowledge-site-terms
-```
-
-Uses the existing private Pushover credentials and the PlayStation interval from local YAML if present. If no local YAML exists, standalone usage defaults to 60 seconds. The minimum/default interval is 60 seconds between completed checks. Use `--interval 120` for fewer requests. Ctrl+C stops the process. It stops on HTTP errors, blocks, throttling, missing product scope or notification delivery failure; no automatic retries or alternative endpoint. The raw HTML heuristic scopes its clues between the pinned product heading and the next section heading, requiring the disc description within that scope. A matching structured offer or enabled scoped Add to Cart control with no conflicting evidence may generate a **possible-restock** notification. Unavailable indicators re-arm it; unknown/conflicting evidence does not. A footer or recommendation cart button cannot by itself trigger a notification.
-
-This is deliberately a separate advisory signal rather than verified inventory or shipping: static HTML may contain hidden CSS states, new site markup may be missed, and the first positive has not been validated live. Normal notification priority is default; `--high-priority` opts into a quiet-hours override. If the watcher restarts while the same offer is present it may send again, because episode state is in-memory. No automatic purchasing or delivery claim. Review the site's restrictions before running; the acknowledgment does not grant permission.
-
 ## PlayStation Direct JSON inventory (experimental)
 
 The JSON adapter is independent of `probe-playstation` and `watch-playstation`, which retain their HTML behavior.

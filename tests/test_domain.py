@@ -77,8 +77,8 @@ class ConfigTests(unittest.TestCase):
         config = MonitorConfig.model_validate(data)
         credentials = PushoverCredentials(app_token="test-app", user_key="test-user")
         for command, watcher, expected, extra in (
-            ("watch-playstation", "watch_playstation", 90, []),
-            ("watch-playstation", "watch_playstation", 120, ["--interval", "120"]),
+            ("watch-playstation-inventory", "watch_playstation_inventory", 90, []),
+            ("watch-playstation-inventory", "watch_playstation_inventory", 120, ["--interval", "120"]),
         ):
             with (
                 self.subTest(command=command, expected=expected),
@@ -88,7 +88,7 @@ class ConfigTests(unittest.TestCase):
                 patch(f"stock_monitor.cli.{watcher}", new_callable=AsyncMock, return_value=0) as run,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(main([command, "--acknowledge-site-terms", "--config", "test.yaml", *extra]), 0)
+                self.assertEqual(main([command, "--confirm-permitted-access", "--config", "test.yaml", *extra]), 0)
                 self.assertEqual(run.await_args.kwargs["interval_seconds"], expected)
 
     def test_valid_price_policy_with_deduplicated_zips(self):
