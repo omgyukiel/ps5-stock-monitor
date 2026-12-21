@@ -7,7 +7,8 @@ from typing import Protocol, TypeVar
 
 from .signals import PageSignal, ProbeStatus
 from .notifications import PushoverClient, PushoverMessage
-from .models import Vendor
+from .models import Availability, Vendor
+from .monitor_status import MonitorStatus
 from .polling import DEFAULT_INTERVAL_SECONDS, validate_interval
 
 
@@ -41,6 +42,7 @@ async def watch_serial(
     usable: Callable[[R], bool], details: Callable[[R], str],
     message: Callable[[R], PushoverMessage], interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     checks: int | None = None, next_interval: Callable[[], int] | None = None,
+    monitor: MonitorStatus | None = None,
 ) -> int:
     validate_interval(vendor, interval_seconds)
     if not regions or len(set(regions)) != len(regions):
@@ -50,21 +52,36 @@ async def watch_serial(
     while checks is None or completed < checks:
         region = regions[completed % len(regions)]
         label = f"{retailer} ZIP {region}" if region else retailer
+        if monitor is not None:
+            monitor.checking(vendor, region)
         result = await probe(region)
         if result.status is not ProbeStatus.PARSED:
+            if monitor is not None:
+                monitor.observed(vendor, region, signal=PageSignal.UNKNOWN,
+                                 detail=result.status.value, http_status=result.http_status)
             print(f"{label}: check failed: {result.status.value} (HTTP {result.http_status or 'n/a'}). "
                   "Stopped; no automatic retry.", flush=True)
             return 1
         if not usable(result) or result.page_signal in (PageSignal.UNKNOWN, PageSignal.CONFLICTING):
+            if monitor is not None:
+                monitor.observed(vendor, region, signal=PageSignal.UNKNOWN,
+                                 detail="Unrecognized inventory evidence", http_status=result.http_status)
             print(f"{label}: unrecognized inventory evidence. Stopped; no automatic retry.", flush=True)
             return 1
+        summary = details(result)
+        if monitor is not None:
+            monitor.observed(vendor, region, signal=result.page_signal, detail=summary,
+                             http_status=result.http_status,
+                             availability=getattr(result, "availability", Availability.UNKNOWN))
         print(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} "
-              f"{label}: {result.page_signal.value} ({details(result)})", flush=True)
+              f"{label}: {result.page_signal.value} ({summary})", flush=True)
         if episodes[region].observe(result.page_signal):
             delivery = await notifier.send(message(result))
             if not delivery.accepted:
                 print("Pushover delivery not confirmed. Stopped; inspect your phone before restarting.", flush=True)
                 return 1
+            if monitor is not None:
+                monitor.alert_accepted(vendor, region)
             print("Restock notification accepted by Pushover.", flush=True)
         completed += 1
         if checks is None or completed < checks:
@@ -77,9 +94,10 @@ async def watch_listing(
     *, vendor: Vendor, retailer: str, usable: Callable[[R], bool], details: Callable[[R], str],
     message: Callable[[R], PushoverMessage], interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     checks: int | None = None, next_interval: Callable[[], int] | None = None,
+    monitor: MonitorStatus | None = None,
 ) -> int:
     return await watch_serial(
         lambda _region: probe(), notifier, regions=("",), vendor=vendor, retailer=retailer,
         usable=usable, details=details, message=message, interval_seconds=interval_seconds,
-        checks=checks, next_interval=next_interval,
+        checks=checks, next_interval=next_interval, monitor=monitor,
     )

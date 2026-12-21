@@ -16,6 +16,7 @@ from .bestbuy_browser_watch import watch_bestbuy_regions
 from .config import ConfigError, MonitorConfig, RegionalSettings, required_env
 from .costco_inventory_watch import watch_costco_inventory
 from .models import Vendor
+from .monitor_status import MonitorStatus
 from .notifications import DeliveryResult, PushoverClient, PushoverMessage
 from .playstation_inventory_watch import watch_playstation_inventory
 from .polling import DEFAULT_INTERVAL_SECONDS, validate_interval, validate_inventory_interval_range
@@ -115,21 +116,33 @@ class StopOnFailedDelivery:
             return result
 
 
-async def supervise(jobs: dict[Vendor, Callable[[], Awaitable[int]]]) -> int:
+async def supervise(jobs: dict[Vendor, Callable[[], Awaitable[int]]],
+                    monitor: MonitorStatus | None = None) -> int:
     """Keep other vendors running on a source failure; cancel all on alert failure."""
     results = {}
 
     async def run(vendor, job):
+        if monitor is not None:
+            monitor.lifecycle(vendor, "running")
         print(f"{vendor.value}: RUNNING", flush=True)
         try:
             code = await job()
         except NotificationFailure:
+            if monitor is not None:
+                monitor.lifecycle(vendor, "failed")
+                monitor.notification_failed()
+            raise
+        except asyncio.CancelledError:
+            if monitor is not None:
+                monitor.lifecycle(vendor, "cancelled")
             raise
         except Exception as exc:
             # Raw exceptions may contain request URLs, credentials or ZIPs.
             print(f"{vendor.value}: {type(exc).__name__} during monitoring.", flush=True)
             code = 1
         results[vendor] = code
+        if monitor is not None:
+            monitor.lifecycle(vendor, "failed" if code else "stopped")
         print(f"{vendor.value}: {'STOPPED — failed; no automatic restart' if code else 'STOPPED — completed'}",
               flush=True)
 
@@ -151,21 +164,22 @@ def quiet_http_logging():
         logging.getLogger(name).setLevel(logging.CRITICAL)
 
 
-async def run_watch(plans, credentials, *, high_priority=False) -> int:
+async def run_watch(plans, credentials, *, high_priority=False, monitor: MonitorStatus | None = None) -> int:
     quiet_http_logging()
     async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as http:
         notifier = StopOnFailedDelivery(PushoverClient(http, credentials))
         return await supervise({
-            plan.vendor: lambda plan=plan: run_source(plan, notifier, high_priority=high_priority)
+            plan.vendor: lambda plan=plan: run_source(plan, notifier, high_priority=high_priority, monitor=monitor)
             for plan in plans
-        })
+        }, monitor=monitor)
 
 
-async def run_source(plan: SourcePlan, notifier=None, *, high_priority=False, hold_open=False) -> int:
+async def run_source(plan: SourcePlan, notifier=None, *, high_priority=False, hold_open=False,
+                     monitor: MonitorStatus | None = None) -> int:
     """Use the same adapter for probes and watchers. None means no notifications."""
     quiet_http_logging()
     if plan.vendor is Vendor.BESTBUY:
-        return await run_bestbuy(plan, notifier, high_priority=high_priority, hold_open=hold_open)
+        return await run_bestbuy(plan, notifier, high_priority=high_priority, hold_open=hold_open, monitor=monitor)
 
     interval = plan.interval
     cadence = f"{plan.interval_range[0]}–{plan.interval_range[1]}s (random)" if plan.interval_range else f"{interval}s"
@@ -176,7 +190,7 @@ async def run_source(plan: SourcePlan, notifier=None, *, high_priority=False, ho
             adapter = CostcoInventoryAdapter(http, plan.client_id)
             if notifier is not None:
                 return await watch_costco_inventory(adapter, notifier, interval_seconds=interval,
-                    interval_range=plan.interval_range, high_priority=high_priority)
+                    interval_range=plan.interval_range, high_priority=high_priority, monitor=monitor)
             result = await adapter.probe()
             print(f"Costco: request: {result.status.value}; HTTP: {result.http_status or 'n/a'}")
             print(f"Availability: {result.availability.value}")
@@ -189,7 +203,7 @@ async def run_source(plan: SourcePlan, notifier=None, *, high_priority=False, ho
             adapter = PlayStationInventoryAdapter(http)
             if notifier is not None:
                 return await watch_playstation_inventory(adapter, notifier, interval_seconds=interval,
-                                                         high_priority=high_priority)
+                                                         high_priority=high_priority, monitor=monitor)
             result = await adapter.probe()
             print(f"PlayStation Direct: request: {result.status.value}; HTTP: {result.http_status or 'n/a'}")
             print(f"Availability: {result.availability.value}")
@@ -202,7 +216,7 @@ async def run_source(plan: SourcePlan, notifier=None, *, high_priority=False, ho
             adapter = TargetInventoryAdapter(http, plan.key, plan.visitor_id)
             if notifier is not None:
                 return await watch_target_inventory(adapter, notifier, search_zips=plan.zip_codes,
-                    interval_seconds=interval, high_priority=high_priority)
+                    interval_seconds=interval, high_priority=high_priority, monitor=monitor)
             for index, zip_code in enumerate(plan.zip_codes):
                 if index:
                     await asyncio.sleep(interval)
@@ -217,7 +231,8 @@ async def run_source(plan: SourcePlan, notifier=None, *, high_priority=False, ho
     raise ValueError("Unknown source")
 
 
-async def run_bestbuy(plan: SourcePlan, notifier, *, high_priority=False, hold_open=False) -> int:
+async def run_bestbuy(plan: SourcePlan, notifier, *, high_priority=False, hold_open=False,
+                      monitor: MonitorStatus | None = None) -> int:
     from playwright.async_api import Error, async_playwright
 
     try:
@@ -251,7 +266,7 @@ async def run_bestbuy(plan: SourcePlan, notifier, *, high_priority=False, hold_o
                 print(f"Best Buy: {len(adapters)} isolated contexts, checked concurrently; "
                       f"{plan.interval}s between completed cycles. Remain signed out.", flush=True)
                 code = await watch_bestbuy_regions(adapters, notifier, interval_seconds=plan.interval,
-                    high_priority=high_priority, checks=len(adapters) if notifier is None else None)
+                    high_priority=high_priority, checks=len(adapters) if notifier is None else None, monitor=monitor)
             if hold_open and notifier is None:
                 print("Browser paused for visual inspection only. Remain signed out; do not solve challenges.")
                 try:

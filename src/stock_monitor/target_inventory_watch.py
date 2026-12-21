@@ -2,6 +2,7 @@
 
 from .adapters.target_inventory import LISTING, STORE_LIMIT, TargetInventoryAdapter, TargetInventoryResult
 from .listing_watch import watch_serial
+from .monitor_status import MonitorStatus
 from .models import Vendor
 from .notifications import PushoverClient, PushoverMessage, listing_notification
 
@@ -15,11 +16,12 @@ def target_message(result: TargetInventoryResult, *, high_priority: bool = False
 
 async def watch_target_inventory(adapter: TargetInventoryAdapter, notifier: PushoverClient, *,
                                  search_zips: tuple[str, ...], interval_seconds: int = 30,
-                                 high_priority: bool = False, checks: int | None = None) -> int:
+                                 high_priority: bool = False, checks: int | None = None,
+                                  monitor: MonitorStatus | None = None) -> int:
     return await watch_serial(
         adapter.probe, notifier, regions=search_zips, vendor=Vendor.TARGET, retailer="Target",
         usable=lambda result: result.location_count is not None,
         details=lambda result: f"{result.availability.value}, available locations: {result.location_count}",
         message=lambda result: target_message(result, high_priority=high_priority),
-        interval_seconds=interval_seconds, checks=checks,
+        interval_seconds=interval_seconds, checks=checks, monitor=monitor,
     )

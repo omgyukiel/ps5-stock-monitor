@@ -4,6 +4,7 @@ import random
 
 from .adapters.costco_inventory import LISTING, CostcoInventoryAdapter
 from .listing_watch import watch_listing
+from .monitor_status import MonitorStatus
 from .models import Availability, Vendor
 from .notifications import PushoverClient, listing_notification
 from .polling import DEFAULT_INTERVAL_SECONDS, validate_inventory_interval_range
@@ -18,6 +19,7 @@ async def watch_costco_inventory(
     high_priority: bool = False,
     checks: int | None = None,
     test_notification: bool = False,
+    monitor: MonitorStatus | None = None,
 ) -> int:
     next_interval = None
     if interval_range is not None:
@@ -32,5 +34,5 @@ async def watch_costco_inventory(
             details=("TEST ONLY: Synthetic response; no live inventory checked.",) if test_notification else (),
             high_priority=high_priority, test=test_notification,
         ),
-        interval_seconds=interval_seconds, checks=checks, next_interval=next_interval,
+        interval_seconds=interval_seconds, checks=checks, next_interval=next_interval, monitor=monitor,
     )
