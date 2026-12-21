@@ -17,7 +17,7 @@ from .costco import (
 from .public_page import ProbeStatus
 
 if TYPE_CHECKING:
-    from playwright.async_api import Page
+    from playwright.async_api import Locator, Page
 
 
 def is_listing_url(url: str) -> bool:
@@ -58,6 +58,7 @@ class CostcoBrowserAdapter:
         self._zip_code = zip_code
         self._http_status: int | None = None
         self._initial: CostcoProbeResult | None = None
+        self.selection_diagnostic = "not attempted"
 
     def _failure(self, status: ProbeStatus) -> CostcoProbeResult:
         return replace(parse_listing(""), status=status, http_status=self._http_status)
@@ -109,43 +110,91 @@ class CostcoBrowserAdapter:
         except Exception:
             return self._failure(ProbeStatus.REQUEST_FAILED)
 
-    async def select_zip(self, *, attempts: int = 10) -> ZipSelection:
-        """Try the user-verified public ZIP form once, otherwise hand off.
+    async def _find_zip_opener(self) -> "Locator | None":
+        """Only select user-confirmed controls on the pinned listing.
 
-        Use exact accessible text or the visible ZIP link/control. Ambiguous
-        selectors never cause an arbitrary click. Do not submit twice.
+        Costco can render the ZIP as a clickable text element with an
+        accessible name different from its visible label. Scope a numeric
+        label to the product's purchase card rather than choosing blindly
+        between the header and product copies.
         """
+        role_button = self._page.get_by_role(
+            "button", name="Change ZIP Code", exact=True,
+        ).filter(visible=True)
+        role_count = await role_button.count()
+        if role_count == 1:
+            self.selection_diagnostic = "opener: exact accessible Change ZIP Code button"
+            return role_button
+
+        text_button = self._page.get_by_text("Change ZIP Code", exact=True).filter(visible=True)
+        text_count = await text_button.count()
+        if text_count == 1:
+            self.selection_diagnostic = "opener: unique visible Change ZIP Code label"
+            return text_button
+
+        zip_name = re.compile(r"^[0-9]{5}(?:-[0-9]{4})?$")
+        heading = self._page.get_by_text(
+            re.compile(r"^How\s+To\s+Get\s+It$", re.I),
+        ).filter(visible=True)
+        heading_count = await heading.count()
+        scoped_count = 0
+        if heading_count == 1:
+            scope = heading
+            for _ in range(4):
+                scope = scope.locator("xpath=..")
+                if await scope.count() != 1:
+                    break
+                # Do not let the search broaden into the whole page/header.
+                if await scope.evaluate("(element) => element.tagName") in {"MAIN", "BODY", "HTML"}:
+                    break
+                scoped_zip = scope.get_by_text(zip_name).filter(visible=True)
+                scoped_count = await scoped_zip.count()
+                if scoped_count == 1:
+                    self.selection_diagnostic = "opener: unique ZIP label in How To Get It card"
+                    return scoped_zip
+                if scoped_count > 1:
+                    break
+
+        zip_role = self._page.get_by_role("link", name=zip_name).or_(
+            self._page.get_by_role("button", name=zip_name),
+        ).filter(visible=True)
+        zip_role_count = await zip_role.count()
+        if zip_role_count == 1 and role_count <= 1 and text_count <= 1 and scoped_count <= 1:
+            self.selection_diagnostic = "opener: unique visible ZIP link or button"
+            return zip_role
+
+        self.selection_diagnostic = (
+            f"opener not unique/present (accessible button: {role_count}, "
+            f"visible label: {text_count}, purchase heading: {heading_count}, "
+            f"scoped ZIP labels: {scoped_count}, ZIP links/buttons: {zip_role_count})"
+        )
+        return None
+
+    async def select_zip(self, *, attempts: int = 10) -> ZipSelection:
+        """Try the user-verified public ZIP form once, otherwise hand off."""
         if attempts < 1:
             raise ValueError("At least one snapshot is required")
+        phase = "waiting for recognized listing"
+        self.selection_diagnostic = phase
         try:
             for attempt in range(attempts):
                 result = await self._snapshot()
                 if ready(result):
+                    self.selection_diagnostic = "already matched; no form needed"
                     return ZipSelection.ALREADY_MATCHED
                 if (
                     result.status not in (ProbeStatus.PARSED, ProbeStatus.UNRECOGNIZED_PRODUCT)
                     or not is_listing_url(self._page.url)
                 ):
+                    self.selection_diagnostic = "listing blocked or not recognized"
                     return ZipSelection.STOPPED
                 if result.status is ProbeStatus.PARSED and result.product_section_matched:
-                    opener = self._page.get_by_role(
-                        "button", name="Change ZIP Code", exact=True,
-                    ).filter(visible=True)
-                    count = await opener.count()
-                    if count > 1:
-                        return ZipSelection.MANUAL_REQUIRED
-                    if count == 0:
-                        # A page with available inventory may not have the
-                        # separate change button. The visible delivery ZIP is
-                        # also a public opener, but only use it if unique.
-                        zip_name = re.compile(r"^[0-9]{5}(?:-[0-9]{4})?$")
-                        opener = self._page.get_by_role("link", name=zip_name).or_(
-                            self._page.get_by_role("button", name=zip_name)
-                        ).filter(visible=True)
-                        count = await opener.count()
-                        if count > 1:
-                            return ZipSelection.MANUAL_REQUIRED
-                    if count == 1:
+                    phase = "locating ZIP opener"
+                    opener = await self._find_zip_opener()
+                    if opener is not None:
+                        phase = "clicking ZIP opener"
+                        # Retain which selector succeeded in the diagnostics.
+                        phase = f"{phase} ({self.selection_diagnostic})"
                         await opener.click(timeout=5_000)
                         break
                 if attempt + 1 < attempts:
@@ -153,23 +202,33 @@ class CostcoBrowserAdapter:
             else:
                 return ZipSelection.MANUAL_REQUIRED
 
+            phase = "waiting for visible ZIP drawer"
             field = self._page.get_by_placeholder("ZIP Code", exact=True).filter(visible=True)
             submit = self._page.get_by_role(
                 "button", name="Change Delivery Location", exact=True
             ).filter(visible=True)
             await field.wait_for(state="visible", timeout=5_000)
             await submit.wait_for(state="visible", timeout=5_000)
-            if await field.count() != 1 or await submit.count() != 1:
+            field_count, submit_count = await field.count(), await submit.count()
+            if field_count != 1 or submit_count != 1:
+                self.selection_diagnostic = (
+                    f"drawer controls not unique (ZIP field: {field_count}, submit: {submit_count})"
+                )
                 return ZipSelection.MANUAL_REQUIRED
             status = await self._snapshot()
             if status.status is not ProbeStatus.PARSED or not is_listing_url(self._page.url):
+                self.selection_diagnostic = "listing not recognized after opening drawer"
                 return ZipSelection.STOPPED
+            phase = "filling ZIP field"
             await field.fill(self._zip_code, timeout=5_000)
+            phase = "submitting delivery form"
             await submit.click(timeout=5_000)
+            self.selection_diagnostic += "; ZIP drawer submitted"
             return ZipSelection.SUBMITTED
-        except Exception:
-            # No error details (the field can contain a private ZIP). Do not
-            # attempt to submit again; let the user inspect the normal form.
+        except Exception as exc:
+            # Never print exception content: Playwright may include the ZIP
+            # or DOM values. The type and sanitized stage suffice.
+            self.selection_diagnostic = f"{phase} failed ({type(exc).__name__})"
             status = await self._snapshot()
             if status.status not in (ProbeStatus.PARSED, ProbeStatus.UNRECOGNIZED_PRODUCT):
                 return ZipSelection.STOPPED

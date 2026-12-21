@@ -108,6 +108,7 @@ class FakeLocator:
         self.click = AsyncMock()
         self.fill = AsyncMock()
         self.wait_for = AsyncMock()
+        self.evaluate = AsyncMock(return_value='DIV')
 
     def filter(self, **kwargs):
         return self
@@ -126,6 +127,7 @@ class ZipSelectionTests(unittest.IsolatedAsyncioTestCase):
             else FakeLocator(0)
         ))
         fake.get_by_placeholder = MagicMock(return_value=field)
+        fake.get_by_text = MagicMock(return_value=FakeLocator(0))
         return fake, opener, field, submit
 
     async def test_public_zip_form_clicked_filled_and_submitted_once(self):
@@ -147,6 +149,51 @@ class ZipSelectionTests(unittest.IsolatedAsyncioTestCase):
         field.fill.assert_not_awaited()
         submit.click.assert_not_awaited()
 
+    async def test_exact_visible_change_zip_label_handles_different_accessible_name(self):
+        fake, opener, field, submit = self.setup_page(opener_count=0)
+        visible_label = FakeLocator(1)
+        fake.get_by_text = MagicMock(return_value=visible_label)
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        result = await adapter.select_zip(attempts=1)
+        self.assertEqual(result, ZipSelection.SUBMITTED)
+        opener.click.assert_not_awaited()
+        visible_label.click.assert_awaited_once()
+        field.fill.assert_awaited_once_with(ZIP, timeout=5_000)
+        submit.click.assert_awaited_once()
+        self.assertIn("unique visible Change ZIP Code label", adapter.selection_diagnostic)
+
+    async def test_search_is_scoped_to_how_to_get_it_card(self):
+        fake, _, field, submit = self.setup_page(opener_count=0)
+        heading, parent, card, zip_label = [FakeLocator(1) for _ in range(4)]
+        heading.locator = MagicMock(return_value=parent)
+        parent.locator = MagicMock(return_value=card)
+        parent.get_by_text = MagicMock(return_value=FakeLocator(0))
+        card.get_by_text = MagicMock(return_value=zip_label)
+        fake.get_by_text = MagicMock(side_effect=lambda name, **kwargs:
+                                     FakeLocator(0) if name == "Change ZIP Code" else heading)
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        result = await adapter.select_zip(attempts=1)
+        self.assertEqual(result, ZipSelection.SUBMITTED)
+        zip_label.click.assert_awaited_once()
+        field.fill.assert_awaited_once_with(ZIP, timeout=5_000)
+        submit.click.assert_awaited_once()
+        self.assertIn("How To Get It card", adapter.selection_diagnostic)
+
+    async def test_ambiguous_scoped_zip_does_not_choose_a_random_location(self):
+        fake, _, field, submit = self.setup_page(opener_count=2)
+        heading, card, ambiguous = FakeLocator(1), FakeLocator(1), FakeLocator(2)
+        heading.locator = MagicMock(return_value=card)
+        card.get_by_text = MagicMock(return_value=ambiguous)
+        fake.get_by_text = MagicMock(side_effect=lambda name, **kwargs:
+                                     FakeLocator(2) if name == "Change ZIP Code" else heading)
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        result = await adapter.select_zip(attempts=1)
+        self.assertEqual(result, ZipSelection.MANUAL_REQUIRED)
+        ambiguous.click.assert_not_awaited()
+        field.fill.assert_not_awaited()
+        submit.click.assert_not_awaited()
+        self.assertIn("scoped ZIP labels: 2", adapter.selection_diagnostic)
+
     async def test_already_selected_region_does_not_touch_form(self):
         fake, opener, field, submit = self.setup_page(current=ZIP)
         result = await CostcoBrowserAdapter(fake, ZIP).select_zip(attempts=1)
@@ -166,9 +213,12 @@ class ZipSelectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_submit_never_retries(self):
         fake, _, _, submit = self.setup_page()
         submit.click.side_effect = RuntimeError("private input")
-        result = await CostcoBrowserAdapter(fake, ZIP).select_zip(attempts=1)
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        result = await adapter.select_zip(attempts=1)
         self.assertEqual(result, ZipSelection.MANUAL_REQUIRED)
         submit.click.assert_awaited_once()
+        self.assertIn("submitting delivery form failed (RuntimeError)", adapter.selection_diagnostic)
+        self.assertNotIn("private input", adapter.selection_diagnostic)
 
 
 class BrowserCliTests(unittest.TestCase):

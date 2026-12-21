@@ -274,6 +274,7 @@ async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
                       flush=True)
                 if args.auto_zip:
                     selection = await adapter.select_zip()
+                    print(f"ZIP selection detail: {adapter.selection_diagnostic}", flush=True)
                     if selection is ZipSelection.STOPPED:
                         print("Automatic location selection stopped on unrecognized/blocked page.")
                         return 1

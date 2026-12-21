@@ -132,7 +132,7 @@ The project owner has now validated the browser diagnostic and initial foregroun
 
 ### Automatic ZIP selection and all-region Costco browser monitoring
 
-A normal signed-out ZIP change dialog was verified by the project owner: the public opener is “Change ZIP Code” or a displayed ZIP link, the input has the “ZIP Code” placeholder, and the submit control is “Change Delivery Location”. The optional auto-selector uses these exact visible controls once; if they are missing/ambiguous it asks the user to complete the usual form instead. It never signs in, retries the submission, or bypasses a challenge. The resulting displayed ZIP and unambiguous standard-delivery clue must independently match the intended region before watching.
+A normal signed-out ZIP change dialog was verified by the project owner: the public opener is “Change ZIP Code” or a displayed ZIP link, the input has the “ZIP Code” placeholder, and the submit control is “Change Delivery Location”. The optional auto-selector prefers the exact accessible button, then the unique visible change label, then the unique ZIP label scoped to the How To Get It purchase card or an unambiguous ZIP link/button. It uses the normal form only once; if controls are missing/ambiguous it asks the user to complete the usual form instead. The sanitized ZIP-selection detail reports the selected locator or failure stage and candidate counts, never the actual ZIP. It never signs in, retries the submission, or bypasses a challenge. The resulting displayed ZIP and unambiguous standard-delivery clue must independently match the intended region before watching.
 
 Test one region first:
 
