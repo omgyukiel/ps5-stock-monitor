@@ -9,34 +9,18 @@ import re
 import unicodedata
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from enum import StrEnum
 from html.parser import HTMLParser
 
 import httpx
 
 from ..models import Availability, Fulfillment, InventoryKey, StockObservation, Vendor
 from ..policy import LISTINGS
+from .public_page import PageSignal, ProbeStatus, fetch_public_html
 
 LISTING = LISTINGS[Vendor.PLAYSTATION]
 MAX_HTML_BYTES = 4 * 1024 * 1024
 USER_AGENT = "ps5-stock-monitor/0.1 (personal listing monitor)"
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
-
-
-class ProbeStatus(StrEnum):
-    PARSED = "parsed"
-    HTTP_ERROR = "http_error"
-    REQUEST_FAILED = "request_failed"
-    NON_HTML = "non_html"
-    RESPONSE_TOO_LARGE = "response_too_large"
-    UNRECOGNIZED_PRODUCT = "unrecognized_product"
-
-
-class PageSignal(StrEnum):
-    POSSIBLE_RESTOCK = "possible_restock"
-    UNAVAILABLE_INDICATOR = "unavailable_indicator"
-    CONFLICTING = "conflicting"
-    UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True)
@@ -295,26 +279,9 @@ class PlayStationAdapter:
         self._client = client
 
     async def probe(self) -> PlayStationProbeResult:
-        try:
-            async with self._client.stream(
-                "GET", LISTING.url, follow_redirects=False,
-                headers={"User-Agent": USER_AGENT, "Accept": "text/html"},
-                timeout=httpx.Timeout(15.0, connect=5.0),
-            ) as response:
-                code = response.status_code
-                if code != 200:
-                    return PlayStationProbeResult(ProbeStatus.HTTP_ERROR, _observation(), code)
-                content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-                if content_type != "text/html":
-                    return PlayStationProbeResult(ProbeStatus.NON_HTML, _observation(), code)
-                body = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=65536):
-                    if len(body) + len(chunk) > MAX_HTML_BYTES:
-                        return PlayStationProbeResult(
-                            ProbeStatus.RESPONSE_TOO_LARGE, _observation(), code
-                        )
-                    body.extend(chunk)
-                result = parse_listing(body.decode("utf-8", errors="replace"))
-                return replace(result, http_status=code)
-        except httpx.RequestError:
-            return PlayStationProbeResult(ProbeStatus.REQUEST_FAILED, _observation())
+        fetched = await fetch_public_html(
+            self._client, LISTING.url, user_agent=USER_AGENT, max_bytes=MAX_HTML_BYTES
+        )
+        if fetched.html is None:
+            return PlayStationProbeResult(fetched.status, _observation(), fetched.http_status)
+        return replace(parse_listing(fetched.html), http_status=fetched.http_status)

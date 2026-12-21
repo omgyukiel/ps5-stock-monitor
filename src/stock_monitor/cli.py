@@ -7,8 +7,10 @@ from pathlib import Path
 
 import httpx
 
+from .adapters.costco import CostcoAdapter
 from .adapters.playstation import PlayStationAdapter, ProbeStatus
 from .config import ConfigError, load_config, load_pushover_credentials
+from .costco_watch import watch_costco
 from .notifications import DeliveryStatus, PushoverClient, PushoverMessage
 from .playstation_watch import MIN_INTERVAL_SECONDS, watch_playstation
 from .simulation import run_simulation
@@ -40,6 +42,16 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--env-file", type=Path, default=Path(".env"))
     watch.add_argument("--high-priority", action="store_true",
                        help="Explicitly allow Pushover quiet-hour override")
+    costco_probe = sub.add_parser("probe-costco", help="One experimental Costco bundle request; no alerts")
+    costco_probe.add_argument("--acknowledge-site-terms", action="store_true")
+    costco_probe.add_argument("--config", type=Path, default=Path("config/monitor.local.yaml"))
+    costco_watch = sub.add_parser("watch-costco", help="Foreground possible-delivery-restock alerts")
+    costco_watch.add_argument("--acknowledge-site-terms", action="store_true")
+    costco_watch.add_argument("--config", type=Path, default=Path("config/monitor.local.yaml"))
+    costco_watch.add_argument("--interval", type=int, default=MIN_INTERVAL_SECONDS,
+                              help="Seconds between check completions (minimum 60)")
+    costco_watch.add_argument("--env-file", type=Path, default=Path(".env"))
+    costco_watch.add_argument("--high-priority", action="store_true")
     return parser
 
 
@@ -129,6 +141,53 @@ async def run_playstation_watch(args: argparse.Namespace) -> int:
         )
 
 
+async def run_costco(args: argparse.Namespace, *, watch: bool) -> int:
+    if not args.acknowledge_site_terms:
+        print("Costco restricts automated monitoring; --acknowledge-site-terms is required.")
+        return 2
+    if watch and args.interval < MIN_INTERVAL_SECONDS:
+        print("The minimum check interval is 60 seconds.")
+        return 2
+    try:
+        config = load_config(args.config)
+        credentials = load_pushover_credentials(args.env_file) if watch else None
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}")
+        return 2
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+    async with httpx.AsyncClient(follow_redirects=False) as retailer_http:
+        adapter = CostcoAdapter(retailer_http, config.locations.zip_codes)
+        if watch:
+            print("Experimental Costco bundle watcher. Delivery clues only; no ZIPs sent. "
+                  "Press Ctrl+C to stop.", flush=True)
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False
+            ) as push_http:
+                return await watch_costco(
+                    adapter, PushoverClient(push_http, credentials),
+                    interval_seconds=args.interval, high_priority=args.high_priority,
+                )
+        result = await adapter.probe()
+
+    print("Costco public bundle listing diagnostic (no stock alert).")
+    print(f"Request result: {result.status.value}")
+    if result.http_status is not None:
+        print(f"HTTP status: {result.http_status}")
+    print(f"Product page identity matched: {result.observation.correct_product is True}")
+    print(f"How-to-get-it product section matched: {result.product_section_matched}")
+    print(f"Delivery clue: {result.delivery_clue.value}")
+    print(f"Displayed ZIP match: {result.location_match.value}")
+    print(f"Warehouse context present (ignored for shipping): {result.warehouse_status_seen}")
+    print(f"Cart control within product section: {result.cart_control_seen}")
+    print(f"Listing page signal: {result.page_signal.value}")
+    print("Configured ZIPs were not sent or printed. No delivery guarantee or notification.")
+    if result.status is not ProbeStatus.PARSED:
+        print("Stopped after one attempt; no retry or alternate endpoint.")
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "check-config":
@@ -149,6 +208,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "watch-playstation":
         try:
             return asyncio.run(run_playstation_watch(args))
+        except KeyboardInterrupt:
+            print("Watcher stopped.")
+            return 0
+    if args.command in {"probe-costco", "watch-costco"}:
+        try:
+            return asyncio.run(run_costco(args, watch=args.command == "watch-costco"))
         except KeyboardInterrupt:
             print("Watcher stopped.")
             return 0

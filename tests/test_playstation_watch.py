@@ -80,7 +80,7 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(transport=httpx.MockTransport(retailer)) as http,
             httpx.AsyncClient(transport=httpx.MockTransport(push)) as push_http,
         ):
-            with patch("stock_monitor.playstation_watch.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            with patch("stock_monitor.listing_watch.asyncio.sleep", new_callable=AsyncMock) as sleep:
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     code = await watch_playstation(
                         PlayStationAdapter(http), PushoverClient(push_http, creds),

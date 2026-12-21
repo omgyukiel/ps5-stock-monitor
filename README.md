@@ -17,7 +17,7 @@ Shipping is preferred. Best Buy and Target alerts must identify first-party sell
 
 Async Python monitor, HTTPX for permitted retailer requests, retailer-specific adapters, tri-state inventory observations, planned SQLite persistence for durable state and alert delivery (where permitted), and Pushover notifications. Start with a retailer feasibility spike and one end-to-end integration before expanding.
 
-The [retailer feasibility research](docs/retailer-research.md) identifies Best Buy's documented API as a candidate, but key registration is currently blocked and Query Builder requires a key. No unattended background service is enabled; the experimental PlayStation Direct adapter supports a one-shot public listing diagnostic and an opt-in foreground listing watcher. Use existing native restock alerts independently while validating usable data sources. The verified US MSRP baseline is $649.99 (effective April 2, 2026); the standalone price ceiling is $749.99. Pickup radius is 25 miles. Live API behavior and source-specific terms remain to be validated; no checkout automation.
+The [retailer feasibility research](docs/retailer-research.md) identifies Best Buy's documented API as a candidate, but key registration is currently blocked and Query Builder requires a key. No unattended background service is enabled; the experimental PlayStation Direct and Costco adapters support one-shot public listing diagnostics and opt-in foreground listing watchers. Use existing native restock alerts independently while validating usable data sources. The verified US MSRP baseline is $649.99 (effective April 2, 2026); the standalone price ceiling is $749.99. Pickup radius is 25 miles. Live API behavior and source-specific terms remain to be validated; no checkout automation.
 
 ## Local configuration
 
@@ -82,6 +82,24 @@ uv run --locked stock-monitor watch-playstation --acknowledge-site-terms
 Uses the existing private Pushover credentials. The minimum/default interval is 60 seconds between completed checks. Use `--interval 120` for fewer requests. Ctrl+C stops the process. It stops on HTTP errors, blocks, throttling, missing product scope or notification delivery failure; no automatic retries or alternative endpoint. The raw HTML heuristic scopes its clues between the pinned product heading and the next section heading, requiring the disc description within that scope. A matching structured offer or enabled scoped Add to Cart control with no conflicting evidence may generate a **possible-restock** notification. Unavailable indicators re-arm it; unknown/conflicting evidence does not. A footer or recommendation cart button cannot by itself trigger a notification.
 
 This is deliberately a separate advisory signal rather than verified inventory or shipping: static HTML may contain hidden CSS states, new site markup may be missed, and the first positive has not been validated live. Normal notification priority is default; `--high-priority` opts into a quiet-hours override. If the watcher restarts while the same offer is present it may send again, because episode state is in-memory. No automatic purchasing or delivery claim. Review the site's restrictions before running; the acknowledgment does not grant permission.
+
+## Experimental Costco bundle diagnostic and watcher
+
+Costco is shipping-only for this project. [Costco's site terms](https://www.costco.com/f/-/terms-and-conditions-of-use) restrict automated data gathering and software interaction without prior written consent. As with the PlayStation prototype, the explicit acknowledgment reflects awareness of the restriction, not retailer permission. Do not bypass blocks or rate limits.
+
+```sh
+uv run --locked stock-monitor probe-costco --acknowledge-site-terms
+```
+
+This makes one GET to item 1792105's pinned public product URL, using the same bounded HTTPX transport as PlayStation Direct. It checks the bundle title, item number, and the "How To Get It" section. A delivery label associated with a displayed ZIP and adjacent availability status is separate from warehouse inventory. Warehouse-only availability, missing ZIP context, loading states, and conflicting evidence cannot generate a shipping-restock alert. A displayed ZIP is compared against the ignored local configuration without sending or showing any configured ZIP. An unrelated displayed region may generate a clearly labeled advisory, not a claim of availability in the configured regions.
+
+The parser was developed against public indexed page descriptions and synthetic HTML; the actual Costco HTTP response and shipping markup have not yet been verified from the user's PC. If the first probe returns HTTP 200 and matches both product identity and the purchase section, the following optional watcher is available:
+
+```sh
+uv run --locked stock-monitor watch-costco --acknowledge-site-terms
+```
+
+Uses the existing Pushover credentials and private local YAML. The same foreground loop and deduplication rules apply to both retailers. Run each watcher in a separate terminal. One request per check, default/minimum interval 60 seconds after completion; `--interval 120` reduces traffic. An explicit negative delivery indicator re-arms an alert; a missing delivery section alone does not. If Costco returns 403, 429, redirects, or another unexpected HTTP response, stop rather than trying alternate identities or endpoints. No verified shipping alerts or warehouse pickup alerts are produced.
 
 ## Best Buy API feasibility probe (optional)
 

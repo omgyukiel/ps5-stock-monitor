@@ -9,7 +9,7 @@ Windows, macOS and Linux should run the same code. A later VPS will run a single
 ## Architecture and boundaries
 
 ```
-retailer adapter (experimental PS probe) -> StockObservation
+retailer adapter (experimental PS / Costco probes) -> StockObservation
                                              |
                                              v
                                    freshness + scope + policy
@@ -24,7 +24,7 @@ retailer adapter (experimental PS probe) -> StockObservation
                                   Pushover sender (phone tested)
 ```
 
-Use a modular monolith. HTTPX clients should be persistent for each vendor with bounded timeouts, no secret-bearing request URLs in logs, and conservative per-vendor rate handling. Keep network I/O separate from domain policy; use synthetic transports for tests. The experimental PlayStation adapter makes a single request per call to a public product URL. Its optional foreground watcher is a separate advisory path, not an authorized inventory feed or a production poller. Do not activate production polling on an unverified endpoint.
+Use a modular monolith. HTTPX clients should be persistent for each vendor with bounded timeouts, no secret-bearing request URLs in logs, and conservative per-vendor rate handling. Keep network I/O separate from domain policy; use synthetic transports for tests. The experimental PlayStation and Costco adapters use a shared HTTPX transport that makes one bounded request per call to their pinned public product URLs. Its optional foreground watcher is a separate advisory path, not an authorized inventory feed or a production poller. Do not activate production polling on an unverified endpoint.
 
 ## Domain invariants
 
@@ -45,6 +45,8 @@ This is an in-memory, single-process state machine exercised using synthetic obs
 ## Experimental public-page advisory path
 
 The first PlayStation Direct live diagnostic returned HTTP 200 and showed the pinned product, no matching structured offer, restock wording, and no cart button. The user's browser rendered an unavailable state. Negative state is corroborated for that example; positive markup remains unverified. The public HTML parser now derives a separate `PageSignal`: exact product scope and unavailable text, an enabled scoped cart control or matching structured in-stock offer, conflicting evidence, or unknown. This never promotes generic online indicators into verified fulfillment. The foreground watcher converts a possible-positive episode to a clearly labeled advisory Pushover message linking the pinned public listing. Unknown signals do not re-arm the episode; explicit negative indicators do. It uses one serial request per check, at least 60 seconds after completion, separate HTTP clients for the retailer and Pushover, and stops on access/transport/identity/delivery failures. State is in memory. Static HTML does not prove a live buy control or delivery; the possible-restock path is separate from purchase eligibility.
+
+The second experimental adapter targets Costco item 1792105. It isolates shipping clues from warehouse indicators by requiring the recognized purchase section, a unique ZIP control and adjacent status in a delivery context. It compares only the page's displayed region with the private configuration and does not transmit ZIPs. Its `PageSignal` and the PlayStation signal share a serial, source-independent advisory loop and in-memory episode gate. The notification always identifies the retailer, is explicitly potential rather than verified, and links the pinned listing. Costco's live HTTP and markup behavior remains untested. The two foreground processes are independently stoppable and use separate HTTP clients.
 
 ## Configuration and secrets
 
