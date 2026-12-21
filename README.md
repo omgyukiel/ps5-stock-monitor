@@ -35,6 +35,20 @@ uv run --locked python -m unittest discover -s tests -v
 
 The configuration command validates the local YAML without contacting any service or revealing the ZIP codes. The test suite is offline and uses synthetic inputs. The application package and its locked dependencies are separate from the standalone feasibility probe. See [system design](docs/design.md) for the eligibility contract.
 
+## Pushover phone test (no retailer API key needed)
+
+1. Sign in to [Pushover](https://pushover.net/). Copy your account's user key and register a dedicated application to obtain its API token (see [API guide](https://pushover.net/api)).
+2. Create `.env` from `.env.example` if it does not already exist; set `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` privately. No Best Buy key is needed for this command.
+3. Send one clearly labeled test message:
+
+```sh
+uv run --locked stock-monitor notify-test
+```
+
+Normal priority is used by default. Only add `--high-priority` if you deliberately want to check high-priority notification behavior. A successful API response means the message was accepted for delivery; confirm it appeared on your phone. No stock alert is implied, and failures are not retried automatically.
+
+While retailer access is blocked, keep native TrackaLacker/retailer alerts enabled. As a notification-only backup, you can use your private `@pomail.net` [Pushover email alias](https://blog.pushover.net/posts/2026/12/api-email) and a narrowly scoped mail rule for restock messages. Do not forward unrelated messages or expose the alias. Email delivery may be slower than native push, and this is not independent stock detection.
+
 ## Best Buy API feasibility probe (optional)
 
 This is a one-shot diagnostic, not a stock monitor or Pushover integration. Skip this section unless you have a legitimately issued Best Buy developer key.

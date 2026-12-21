@@ -1,9 +1,14 @@
 """CLI entry points with explicit, safe side effects."""
 
 import argparse
+import asyncio
+import logging
 from pathlib import Path
 
-from .config import ConfigError, load_config
+import httpx
+
+from .config import ConfigError, load_config, load_pushover_credentials
+from .notifications import DeliveryStatus, PushoverClient, PushoverMessage
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -13,7 +18,44 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     config = sub.add_parser("check-config", help="Validate private YAML without network access")
     config.add_argument("--config", type=Path, default=Path("config/monitor.local.yaml"))
+    test = sub.add_parser("notify-test", help="Send one explicitly labeled Pushover test message")
+    test.add_argument("--env-file", type=Path, default=Path(".env"))
+    test.add_argument(
+        "--high-priority", action="store_true",
+        help="Intentionally test a high-priority message that bypasses Pushover quiet hours",
+    )
     return parser
+
+
+async def notify_test(env_file: Path, high_priority: bool) -> int:
+    try:
+        credentials = load_pushover_credentials(env_file)
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}")
+        return 2
+
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+    message = PushoverMessage(
+        title="PS5 Stock Monitor — TEST",
+        message="Notification setup test. This is not a restock alert.",
+        priority=1 if high_priority else 0,
+    )
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False,
+        headers={"User-Agent": "ps5-stock-monitor/0.1"},
+    ) as http:
+        result = await PushoverClient(http, credentials).send(message)
+    if result.accepted:
+        print("Pushover accepted the test notification. Confirm receipt on your phone.")
+        return 0
+    status = result.status.value
+    if result.http_status is not None:
+        status += f" (HTTP {result.http_status})"
+    print(f"Pushover test not confirmed: {status}. No automatic retries were performed.")
+    if result.status is DeliveryStatus.UNCERTAIN:
+        print("Check your phone before retrying; the message may have been accepted.")
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Standalone price ceiling: ${ceiling:.2f}" if ceiling is not None else "Standalone price ceiling unset; price-filtered alerts disabled.")
         print(f"Configured retailers: {len(config.retailers)} (not live integrations)")
         return 0
+    if args.command == "notify-test":
+        return asyncio.run(notify_test(args.env_file, args.high_priority))
     return 2
 
 

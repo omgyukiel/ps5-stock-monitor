@@ -52,4 +52,4 @@ Best Buy's API terms limit storing its response content. Do not build an indefin
 4. Vertical slice: only an authenticated, validated observation becomes an alert. Then add bounded polling, persisted deduplication/outbox where permitted, and health reporting.
 5. Deployment: local reliability and Windows validation before a Linux Docker/VPS deployment.
 
-The repository currently implements the first two components of the data path (normalized models and eligibility) but does not start a monitor or claim real inventory results. See the notification milestone for the explicit phone test.
+The repository implements normalized models, eligibility, an independent Pushover sender, and a user-invoked phone test. It does not start a stock monitor or claim real inventory results. See the README for the explicit phone test and email backup.
