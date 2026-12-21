@@ -1,4 +1,0 @@
-# Temporary feasibility dependencies. The production project will use a lockfile.
-httpx==0.28.1
-PyYAML==6.0.3
-python-dotenv==1.2.2

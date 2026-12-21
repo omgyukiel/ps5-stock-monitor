@@ -267,8 +267,7 @@ class InventoryCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "monitor.yaml"
             config = Path("config/monitor.example.yaml").read_text(encoding="utf-8")
-            config = config.replace("zip_codes: []", 'zip_codes: ["12345"]')
-            config = config.replace("poll_interval_seconds: 60} # minimum 30", "poll_interval_seconds: 75}")
+            config = config.replace("poll_interval_seconds: [20, 25]", "poll_interval_seconds: 75")
             config_path.write_text(config, encoding="utf-8")
             real_client = httpx.AsyncClient
             def mock_client():
@@ -277,7 +276,7 @@ class InventoryCliTests(unittest.TestCase):
                 with (patch.dict(os.environ, {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
                       patch("stock_monitor.cli.load_pushover_credentials"),
                       patch("stock_monitor.cli.httpx.AsyncClient", side_effect=lambda **kw: mock_client()),
-                      patch("stock_monitor.cli.watch_costco_inventory", new_callable=AsyncMock) as watch,
+                      patch("stock_monitor.application.watch_costco_inventory", new_callable=AsyncMock) as watch,
                       contextlib.redirect_stdout(io.StringIO())):
                     watch.return_value = 0
                     self.assertEqual(main(["watch-costco-inventory", "--confirm-permitted-access",
@@ -300,7 +299,7 @@ class InventoryCliTests(unittest.TestCase):
         with (patch("stock_monitor.cli.httpx.AsyncClient", side_effect=make_client),
               patch("stock_monitor.cli.load_pushover_credentials", return_value=PushoverCredentials(
                   app_token="test-app", user_key="test-user")),
-              patch("stock_monitor.cli.load_costco_inventory_client_id") as client_id,
+              patch("stock_monitor.cli.load_env") as client_id,
               contextlib.redirect_stdout(io.StringIO())):
             self.assertEqual(main(["test-costco-inventory-notification"]), 0)
         client_id.assert_not_called()

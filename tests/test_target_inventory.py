@@ -11,7 +11,7 @@ import httpx
 from stock_monitor.signals import ProbeStatus
 from stock_monitor.adapters.target_inventory import INVENTORY_URL, LISTING, TargetInventoryAdapter, parse_location_count
 from stock_monitor.cli import main
-from stock_monitor.config import PushoverCredentials
+from stock_monitor.config import MonitorConfig, PushoverCredentials
 from stock_monitor.models import Availability
 from stock_monitor.notifications import PushoverClient, PUSHOVER_MESSAGES_URL
 from stock_monitor.target_inventory_watch import watch_target_inventory
@@ -106,11 +106,13 @@ class CliTests(unittest.TestCase):
             return httpx.Response(200, json=specimen())
         http = httpx.AsyncClient(transport=httpx.MockTransport(retailer))
         with (patch("stock_monitor.cli.httpx.AsyncClient", return_value=http),
-              patch("stock_monitor.cli.load_target_inventory_settings", return_value=("key", "visitor", ("00001", "00002"))),
+              patch("stock_monitor.cli.load_config", return_value=MonitorConfig.model_validate({
+                  "retailers": {"target": {"zip_codes": ["00001", "00002"]}}})),
+              patch("stock_monitor.cli.load_env", return_value={"TARGET_INVENTORY_KEY": "key", "TARGET_INVENTORY_VISITOR_ID": "visitor"}),
               patch("stock_monitor.cli.load_pushover_credentials") as credentials,
-              patch("stock_monitor.cli.asyncio.sleep", new_callable=AsyncMock) as sleep,
+              patch("stock_monitor.application.asyncio.sleep", new_callable=AsyncMock) as sleep,
               contextlib.redirect_stdout(io.StringIO())):
-            self.assertEqual(main(["probe-target-inventory", "--confirm-permitted-access", "--interval", "30"]), 0)
+            self.assertEqual(main(["probe", "--vendor", "target", "--config", "private.yaml", "--confirm-permitted-access", "--interval", "30"]), 0)
         self.assertEqual(calls, ["00001", "00002"])
         credentials.assert_not_called()
         sleep.assert_awaited_once_with(30)

@@ -1,118 +1,130 @@
-"""CLI entry points with explicit, safe side effects."""
+"""CLI entry points; all monitoring resources are owned by the application."""
 
 import argparse
 import asyncio
 import logging
-from contextlib import AsyncExitStack
+import sys
 from pathlib import Path
 
 import httpx
 
-from .adapters.bestbuy_browser import BestBuyBrowserAdapter
-from .bestbuy_browser_watch import BestBuyRegionalBrowserAdapter, watch_bestbuy_regions
 from .adapters.costco_inventory import CostcoInventoryAdapter
-from .signals import ProbeStatus
-from .adapters.playstation_inventory import PlayStationInventoryAdapter
-from .adapters.target_inventory import TargetInventoryAdapter
-from .config import ConfigError, load_bestbuy_browser_stores, load_config, load_costco_inventory_client_id, load_pushover_credentials, load_target_inventory_settings
-from .costco_inventory_watch import validate_inventory_interval_range, watch_costco_inventory
+from .application import prepare_sources, run_source, run_watch
+from .config import DEFAULT_CONFIG, ConfigError, MonitorConfig, RegionalSettings, load_config, load_env, load_pushover_credentials
+from .costco_inventory_watch import watch_costco_inventory
 from .models import Vendor
 from .notifications import DeliveryStatus, PushoverClient, PushoverMessage
-from .playstation_inventory_watch import watch_playstation_inventory
-from .polling import DEFAULT_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, validate_interval
-from .simulation import run_simulation
-from .target_inventory_watch import watch_target_inventory
 
 
-def add_interval_argument(parser: argparse.ArgumentParser, vendor: Vendor) -> None:
-    parser.add_argument("--interval", type=int, default=None,
-                        help=f"Seconds between completed retailer checks (minimum {MIN_INTERVAL_SECONDS[vendor]}); "
-                             "overrides the local YAML setting")
-
-
-def valid_interval_override(vendor: Vendor, override: int | None) -> bool:
-    if override is None:
-        return True
-    try:
-        validate_interval(vendor, override)
-        return True
-    except ValueError as exc:
-        print(str(exc))
-        return False
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="stock-monitor", description="PS5 stock monitor (development foundation)"
+# Compatibility spellings; all aliases use the same preflight and runtime.
+ALIASES = {
+    f"{action}-{suffix}": (action, vendor)
+    for action in ("watch", "probe")
+    for suffix, vendor in (
+        ("costco-inventory", Vendor.COSTCO),
+        ("playstation-inventory", Vendor.PLAYSTATION),
+        ("target-inventory", Vendor.TARGET),
+        ("bestbuy-browser", Vendor.BESTBUY),
     )
+}
+
+
+def normalize_legacy(argv):
+    if not argv or argv[0] not in ALIASES:
+        return argv
+    command, vendor = ALIASES[argv[0]]
+    rest = list(argv[1:])
+    if command == "probe" and vendor is Vendor.BESTBUY:
+        if "--regional" in rest:
+            rest.remove("--regional")
+        else:
+            rest.append("--page-only")
+    return [command, "--vendor", vendor.value, *rest]
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="stock-monitor", description="PS5 inventory monitor")
     sub = parser.add_subparsers(dest="command", required=True)
-    config = sub.add_parser("check-config", help="Validate private YAML without network access")
-    config.add_argument("--config", type=Path, default=Path("config/monitor.local.yaml"))
-    test = sub.add_parser("notify-test", help="Send one explicitly labeled Pushover test message")
-    test.add_argument("--env-file", type=Path, default=Path(".env"))
-    test.add_argument(
-        "--high-priority", action="store_true",
-        help="Intentionally test a high-priority message that bypasses Pushover quiet hours",
-    )
-    sub.add_parser("simulate", help="Exercise stock transitions with invented data, offline")
-    for command, description in (
-        ("probe-playstation-inventory", "Check PlayStation Direct JSON inventory once; no alerts"),
-        ("watch-playstation-inventory", "Watch PlayStation Direct JSON inventory and send status alerts"),
-    ):
-        ps_inventory = sub.add_parser(command, help=description)
-        ps_inventory.add_argument("--confirm-permitted-access", action="store_true",
-                                  help="Confirm permission for this source and automated usage")
-        if command.startswith("watch"):
-            add_interval_argument(ps_inventory, Vendor.PLAYSTATION)
-            ps_inventory.add_argument("--config", type=Path, default=None)
-            ps_inventory.add_argument("--env-file", type=Path, default=Path(".env"))
-            ps_inventory.add_argument("--high-priority", action="store_true")
-    for command, help_text in (
-        ("probe-costco-inventory", "Check the experimental JSON inventory signal once; no alerts"),
-        ("watch-costco-inventory", "Watch the experimental JSON inventory signal and send stock alerts"),
-    ):
-        inventory = sub.add_parser(command, help=help_text)
-        inventory.add_argument("--confirm-permitted-access", action="store_true",
-                               help="Confirm Costco permits automated access to this source and your usage")
-        inventory.add_argument("--env-file", type=Path, default=Path(".env"))
-        if command.startswith("watch"):
-            cadence = inventory.add_mutually_exclusive_group()
-            add_interval_argument(cadence, Vendor.COSTCO)
-            cadence.add_argument("--interval-range", nargs=2, type=int, metavar=("MIN", "MAX"),
-                                 help="Permitted random seconds between completed checks (minimum 20)")
-            inventory.add_argument("--config", type=Path, default=None,
-                                   help="Optional existing YAML for the polling interval")
-            inventory.add_argument("--high-priority", action="store_true")
-    inventory_test = sub.add_parser("test-costco-inventory-notification",
-                                    help="Send one labeled TEST phone alert using synthetic Costco inventory")
-    inventory_test.add_argument("--env-file", type=Path, default=Path(".env"))
-    inventory_test.add_argument("--high-priority", action="store_true")
-    bestbuy_browser = sub.add_parser("probe-bestbuy-browser", help="One visible Firefox Best Buy product-page diagnostic")
-    bestbuy_browser.add_argument("--confirm-permitted-access", action="store_true",
-                                 help="Confirm permission for automated browser access to the listing")
-    bestbuy_browser.add_argument("--hold-open", action="store_true",
-                                 help="Keep the diagnostic window open for inspection until Enter (including regional failures)")
-    bestbuy_browser.add_argument("--regional", action="store_true", help="Select configured stores and check SKU-specific markers")
-    bestbuy_watch = sub.add_parser("watch-bestbuy-browser", help="Watch Best Buy SKU markers across configured stores")
-    bestbuy_watch.add_argument("--confirm-permitted-access", action="store_true")
-    bestbuy_watch.add_argument("--high-priority", action="store_true")
-    for command in (bestbuy_browser, bestbuy_watch):
-        command.add_argument("--env-file", type=Path, default=Path(".env"))
+    for action in ("watch", "probe"):
+        command = sub.add_parser(action, help="Monitor selected vendors" if action == "watch" else
+                                 "Check one vendor without notifications")
+        command.add_argument("--vendor", action="append", type=Vendor, choices=list(Vendor),
+                             required=action == "probe", help="Repeat for multiple watch vendors")
         command.add_argument("--config", type=Path, default=None)
-        add_interval_argument(command, Vendor.BESTBUY)
-    for command, description in (
-        ("probe-target-inventory", "Check Target pickup-search inventory once per configured ZIP; no alerts"),
-        ("watch-target-inventory", "Watch Target pickup-search inventory across configured ZIPs"),
-    ):
-        target = sub.add_parser(command, help=description)
-        target.add_argument("--confirm-permitted-access", action="store_true",
-                            help="Confirm permission for this exact automated source and cadence")
-        target.add_argument("--env-file", type=Path, default=Path(".env"))
-        add_interval_argument(target, Vendor.TARGET)
-        target.add_argument("--config", type=Path, default=None)
-        if command.startswith("watch"):
-            target.add_argument("--high-priority", action="store_true")
+        command.add_argument("--env-file", type=Path, default=Path(".env"))
+        command.add_argument("--confirm-permitted-access", action="store_true",
+                             help="Confirm established permission for selected sources and cadence")
+        cadence = command.add_mutually_exclusive_group()
+        cadence.add_argument("--interval", type=int)
+        if action == "watch":
+            cadence.add_argument("--interval-range", type=int, nargs=2, metavar=("MIN", "MAX"))
+            command.add_argument("--high-priority", action="store_true")
+        else:
+            command.add_argument("--hold-open", action="store_true", help="Best Buy diagnostic only")
+            command.add_argument("--page-only", action="store_true", help="Best Buy page-wide diagnostic only")
+    check = sub.add_parser("check-config", help="Validate private YAML offline; never print ZIP values")
+    check.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    for name in ("notify-test", "test-costco-inventory-notification"):
+        test = sub.add_parser(name, help="Send a labeled synthetic Pushover test; no retailer requests")
+        test.add_argument("--env-file", type=Path, default=Path(".env"))
+        test.add_argument("--high-priority", action="store_true")
     return parser
+
+
+def check_config(path):
+    config = load_config(path)
+    for vendor in Vendor:
+        source = config.retailers.source(vendor)
+        if source.enabled and isinstance(source, RegionalSettings) and not source.zip_codes:
+            raise ConfigError(f"{vendor.value}: set private zip_codes for the enabled vendor.")
+        cadence = source.poll_interval_seconds
+        label = f"{cadence[0]}–{cadence[1]}s (random)" if isinstance(cadence, tuple) else f"{cadence}s"
+        extra = f"; {len(source.zip_codes)} ZIPs (values hidden)" if isinstance(source, RegionalSettings) else ""
+        print(f"{vendor.value}: {'enabled' if source.enabled else 'disabled'}; {label}{extra}; "
+              f"permission {'confirmed locally' if source.permitted_access else 'not confirmed locally'}")
+    print("Configuration valid. No credentials or live inventory checked.")
+    return 0
+
+
+def main(argv=None):
+    args = build_parser().parse_args(normalize_legacy(list(sys.argv[1:] if argv is None else argv)))
+    try:
+        if args.command == "check-config":
+            return check_config(args.config)
+        if args.command == "notify-test":
+            return asyncio.run(notify_test(args.env_file, args.high_priority))
+        if args.command == "test-costco-inventory-notification":
+            return asyncio.run(test_costco_inventory_notification(args))
+
+        path = args.config or DEFAULT_CONFIG
+        config = load_config(path) if args.config is not None or path.exists() else MonitorConfig()
+        watch = args.command == "watch"
+        vendors = tuple(args.vendor or config.enabled_vendors())
+        if not watch and len(vendors) != 1:
+            raise ConfigError("A probe requires exactly one vendor.")
+        hold_open = getattr(args, "hold_open", False)
+        if hold_open and vendors != (Vendor.BESTBUY,):
+            raise ConfigError("--hold-open applies only to Best Buy probes.")
+        requested_range = getattr(args, "interval_range", None)
+        plans = prepare_sources(config, vendors, load_env(args.env_file), watch=watch,
+            confirmed=args.confirm_permitted_access, interval=args.interval,
+            interval_range=tuple(requested_range) if requested_range else None,
+            page_only=getattr(args, "page_only", False))
+        if watch:
+            credentials = load_pushover_credentials(args.env_file)
+            return asyncio.run(run_watch(plans, credentials,
+                high_priority=args.high_priority or config.notifications.high_priority))
+        return asyncio.run(run_source(plans[0], hold_open=hold_open))
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}")
+        return 2
+    except KeyboardInterrupt:
+        print("Monitoring stopped; resources closed.")
+        return 130
+    except Exception as exc:
+        # Do not expose raw URLs, ZIPs or secret-bearing exception metadata.
+        print(f"Operation failed: {type(exc).__name__}. No automatic retry.")
+        return 1
 
 
 async def notify_test(env_file: Path, high_priority: bool) -> int:
@@ -146,115 +158,6 @@ async def notify_test(env_file: Path, high_priority: bool) -> int:
     return 1
 
 
-async def probe_playstation_inventory(confirmed: bool) -> int:
-    if not confirmed:
-        print("Established permission is required; use --confirm-permitted-access only if authorized.")
-        return 2
-    for name in ("httpx", "httpcore"):
-        logging.getLogger(name).setLevel(logging.CRITICAL)
-    async with httpx.AsyncClient(follow_redirects=False) as client:
-        result = await PlayStationInventoryAdapter(client).probe()
-    print("PlayStation Direct experimental inventory diagnostic (no notification).")
-    print(f"Request result: {result.status.value}")
-    print(f"Availability: {result.availability.value}")
-    if result.stock_status is not None:
-        print(f"Stock status: {result.stock_status}")
-    if result.http_status is not None:
-        print(f"HTTP status: {result.http_status}")
-    print("Delivery eligibility is unverified. No retries or alternate endpoints.")
-    return int(result.status is not ProbeStatus.PARSED)
-
-
-async def run_playstation_watch(args: argparse.Namespace) -> int:
-    if not args.confirm_permitted_access:
-        print("Established permission is required; use --confirm-permitted-access only if authorized.")
-        return 2
-    if not valid_interval_override(Vendor.PLAYSTATION, args.interval):
-        return 2
-    try:
-        config_path = args.config or Path("config/monitor.local.yaml")
-        # Preserve standalone PlayStation usage without a private locations file.
-        if args.config is not None or config_path.exists():
-            interval = load_config(config_path).poll_interval(Vendor.PLAYSTATION, args.interval)
-        else:
-            interval = args.interval if args.interval is not None else DEFAULT_INTERVAL_SECONDS
-        credentials = load_pushover_credentials(args.env_file)
-    except ConfigError as exc:
-        print(f"Configuration error: {exc}")
-        return 2
-    for name in ("httpx", "httpcore"):
-        logging.getLogger(name).setLevel(logging.CRITICAL)
-    print(f"PlayStation inventory watcher. Possible-restock alerts; "
-          f"shipping is unverified. Interval: {interval}s after completion. Press Ctrl+C to stop.", flush=True)
-    async with (
-        httpx.AsyncClient(follow_redirects=False) as retailer_http,
-        httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as push_http,
-    ):
-        return await watch_playstation_inventory(
-            PlayStationInventoryAdapter(retailer_http), PushoverClient(push_http, credentials),
-            interval_seconds=interval, high_priority=args.high_priority,
-        )
-
-
-async def run_costco_inventory(args: argparse.Namespace, *, watch: bool) -> int:
-    if not args.confirm_permitted_access:
-        print("This experimental source requires established permission for automated access. "
-              "Use --confirm-permitted-access only after obtaining it.")
-        return 2
-    try:
-        client_id = load_costco_inventory_client_id(args.env_file)
-    except ConfigError as exc:
-        print(f"Configuration error: {exc}")
-        return 2
-    if watch:
-        if not valid_interval_override(Vendor.COSTCO, args.interval):
-            return 2
-        interval_range = None
-        if args.interval_range is not None:
-            try:
-                interval_range = validate_inventory_interval_range(tuple(args.interval_range))
-            except ValueError as exc:
-                print(str(exc))
-                return 2
-        try:
-            config_path = args.config or Path("config/monitor.local.yaml")
-            if args.config is not None or config_path.exists():
-                interval = load_config(config_path).poll_interval(Vendor.COSTCO, args.interval)
-            else:
-                interval = args.interval if args.interval is not None else DEFAULT_INTERVAL_SECONDS
-            credentials = load_pushover_credentials(args.env_file)
-        except ConfigError as exc:
-            print(f"Configuration error: {exc}")
-            return 2
-    for name in ("httpx", "httpcore"):
-        logging.getLogger(name).setLevel(logging.CRITICAL)
-
-    async with httpx.AsyncClient(follow_redirects=False) as retailer_http:
-        adapter = CostcoInventoryAdapter(retailer_http, client_id)
-        if watch:
-            cadence_label = f"{interval_range[0]}–{interval_range[1]}s (random)" if interval_range else f"{interval}s"
-            print("Experimental Costco inventory stock alerts. Delivery eligibility is unverified. "
-                  f"Interval: {cadence_label} after completion. Press Ctrl+C to stop.", flush=True)
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False,
-            ) as push_http:
-                return await watch_costco_inventory(
-                    adapter, PushoverClient(push_http, credentials),
-                    interval_seconds=interval, interval_range=interval_range, high_priority=args.high_priority,
-                )
-        result = await adapter.probe()
-
-    print("Costco experimental inventory diagnostic (no notification).")
-    print(f"Request result: {result.status.value}")
-    print(f"Availability: {result.availability.value}")
-    if result.http_status is not None:
-        print(f"HTTP status: {result.http_status}")
-    if result.reason is not None:
-        print(f"Validation: {result.reason.value}")
-    print("No ZIP or delivery eligibility verified. No retries or alternate endpoints.")
-    return int(result.status is not ProbeStatus.PARSED)
-
-
 async def test_costco_inventory_notification(args: argparse.Namespace) -> int:
     try:
         credentials = load_pushover_credentials(args.env_file)
@@ -280,188 +183,6 @@ async def test_costco_inventory_notification(args: argparse.Namespace) -> int:
             PushoverClient(push_http, credentials), checks=1, high_priority=args.high_priority,
             test_notification=True,
         )
-
-
-async def run_target_inventory(args: argparse.Namespace, *, watch: bool) -> int:
-    if not args.confirm_permitted_access:
-        print("Established permission is required; use --confirm-permitted-access only if authorized.")
-        return 2
-    if not valid_interval_override(Vendor.TARGET, args.interval):
-        return 2
-    try:
-        key, visitor, zip_codes = load_target_inventory_settings(args.env_file)
-        config_path = args.config or Path("config/monitor.local.yaml")
-        if args.config is not None or config_path.exists():
-            interval = load_config(config_path).poll_interval(Vendor.TARGET, args.interval)
-        else:
-            interval = args.interval if args.interval is not None else 30
-        credentials = load_pushover_credentials(args.env_file) if watch else None
-    except ConfigError as exc:
-        print(f"Configuration error: {exc}")
-        return 2
-    for name in ("httpx", "httpcore"):
-        logging.getLogger(name).setLevel(logging.CRITICAL)
-    async with httpx.AsyncClient(follow_redirects=False) as retailer_http:
-        adapter = TargetInventoryAdapter(retailer_http, key, visitor)
-        if watch:
-            print(f"Target pickup-search watcher: {len(zip_codes)} ZIPs, 50-mile radius, "
-                  f"one request every {interval}s after completion, round-robin. Ctrl+C to stop.", flush=True)
-            async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as push_http:
-                return await watch_target_inventory(adapter, PushoverClient(push_http, credentials),
-                    search_zips=zip_codes, interval_seconds=interval, high_priority=args.high_priority)
-        for index, zip_code in enumerate(zip_codes):
-            if index:
-                await asyncio.sleep(interval)
-            result = await adapter.probe(zip_code)
-            print(f"Target ZIP: {zip_code}; request: {result.status.value}; HTTP: {result.http_status or 'n/a'}; "
-                  f"availability: {result.availability.value}; available locations: {result.location_count}")
-            if result.status is not ProbeStatus.PARSED:
-                print("Stopped; no automatic retry or alternate endpoint.")
-                return 1
-    print("No pickup eligibility verification or notification.")
-    return 0
-
-
-async def probe_bestbuy_browser(confirmed: bool, hold_open: bool = False) -> int:
-    if not confirmed:
-        print("Established permission is required; use --confirm-permitted-access only if authorized.")
-        return 2
-    try:
-        from playwright.async_api import Error, async_playwright
-    except ImportError:
-        print("Install the optional browser extra: uv sync --locked --extra browser")
-        return 2
-    try:
-        async with async_playwright() as playwright, AsyncExitStack() as stack:
-            browser = await playwright.firefox.launch(headless=False)
-            stack.push_async_callback(browser.close)
-            context = await browser.new_context(accept_downloads=False)
-            stack.push_async_callback(context.close)
-            print("One visible signed-out Firefox navigation. Do not sign in or solve access challenges.", flush=True)
-            result = await BestBuyBrowserAdapter(await context.new_page()).probe()
-            print(f"Request result: {result.status.value}; HTTP: {result.http_status or 'n/a'}")
-            print(f"First-party access/throttling statuses: {result.blocked_response_statuses or 'none observed'}")
-            print(f"PS5 product heading matched: {result.product_heading}")
-            print(f"Sold-by-Best-Buy text marker: {result.first_party_marker}")
-            print(f"Price text present: {result.price_marker}")
-            print(f"Add to Cart controls on page: {result.add_to_cart_controls}")
-            print(f"Unavailable text present: {result.unavailable_marker}")
-            print(f"Shipping / pickup / location text: {result.shipping_marker} / {result.pickup_marker} / {result.location_marker}")
-            print("Page-wide clues only; no stock alert, verified location, automatic retry or checkout.")
-            if hold_open and result.status is ProbeStatus.PARSED:
-                print("Firefox is open for manual inspection. Remain signed out; do not solve challenges.", flush=True)
-                try:
-                    await asyncio.to_thread(input, "Press Enter here to close Firefox. ")
-                except EOFError:
-                    pass
-            return int(result.status is not ProbeStatus.PARSED)
-    except Error:
-        print("Firefox startup or navigation failed. Install Firefox with: uv run --locked --extra browser playwright install firefox")
-        return 1
-
-
-async def run_bestbuy_regions(args: argparse.Namespace, *, watch: bool) -> int:
-    if not args.confirm_permitted_access:
-        print("Established permission is required; use --confirm-permitted-access only if authorized.")
-        return 2
-    if not valid_interval_override(Vendor.BESTBUY, args.interval):
-        return 2
-    try:
-        stores = load_bestbuy_browser_stores(args.env_file)
-        config_path = args.config or Path("config/monitor.local.yaml")
-        interval = (load_config(config_path).poll_interval(Vendor.BESTBUY, args.interval)
-                    if args.config is not None or config_path.exists()
-                    else args.interval or DEFAULT_INTERVAL_SECONDS)
-        credentials = load_pushover_credentials(args.env_file) if watch else None
-    except ConfigError as exc:
-        print(f"Configuration error: {exc}")
-        return 2
-    try:
-        from playwright.async_api import Error, async_playwright
-    except ImportError:
-        print("Install the optional browser extra: uv sync --locked --extra browser")
-        return 2
-    try:
-        async with async_playwright() as playwright, AsyncExitStack() as stack:
-            browser = await playwright.firefox.launch(headless=False)
-            stack.push_async_callback(browser.close)
-            adapters = []
-            for zip_code, store in stores:
-                context = await browser.new_context(accept_downloads=False)
-                stack.push_async_callback(context.close)
-                adapters.append(BestBuyRegionalBrowserAdapter(None, zip_code, store, context=context))
-            print(f"Best Buy: {len(stores)} isolated store contexts, checked concurrently; "
-                  f"{interval}s between completed polling cycles. Remain signed out.", flush=True)
-            if watch:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as push_http:
-                    return await watch_bestbuy_regions(adapters, PushoverClient(push_http, credentials),
-                        interval_seconds=interval, high_priority=args.high_priority)
-            result = await watch_bestbuy_regions(adapters, None, interval_seconds=interval, checks=len(adapters))
-            if args.hold_open:
-                print("Browser paused for visual inspection only. Do not sign in or solve challenges.", flush=True)
-                try:
-                    await asyncio.to_thread(input, "Press Enter here to close Firefox. ")
-                except EOFError:
-                    pass
-            return result
-    except Error:
-        print("Firefox startup or navigation failed. Install Firefox with: uv run --locked --extra browser playwright install firefox")
-        return 1
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    if args.command == "check-config":
-        try:
-            config = load_config(args.config)
-        except ConfigError as exc:
-            print(f"Configuration error: {exc}")
-            return 2
-        print("Configuration valid.")
-        print(f"Pickup radius: {config.locations.pickup_radius_miles} miles")
-        print(f"Configured ZIP count: {len(config.locations.zip_codes)} (values hidden)")
-        ceiling = config.price_policy.ceiling
-        print(f"Standalone price ceiling: ${ceiling:.2f}" if ceiling is not None else "Standalone price ceiling unset; price-filtered alerts disabled.")
-        print(f"Configured retailers: {len(config.retailers)} (not live integrations)")
-        for vendor in Vendor:
-            print(f"{vendor.value} polling interval: {config.poll_interval(vendor)}s")
-        return 0
-    if args.command in {"probe-bestbuy-browser", "watch-bestbuy-browser"}:
-        try:
-            if args.command == "watch-bestbuy-browser" or args.regional:
-                return asyncio.run(run_bestbuy_regions(args, watch=args.command == "watch-bestbuy-browser"))
-            return asyncio.run(probe_bestbuy_browser(args.confirm_permitted_access, args.hold_open))
-        except KeyboardInterrupt:
-            print("Best Buy diagnostic stopped.")
-            return 0
-    if args.command == "probe-playstation-inventory":
-        return asyncio.run(probe_playstation_inventory(args.confirm_permitted_access))
-    if args.command == "watch-playstation-inventory":
-        try:
-            return asyncio.run(run_playstation_watch(args))
-        except KeyboardInterrupt:
-            print("Watcher stopped.")
-            return 0
-    if args.command in {"probe-costco-inventory", "watch-costco-inventory"}:
-        try:
-            return asyncio.run(run_costco_inventory(args, watch=args.command == "watch-costco-inventory"))
-        except KeyboardInterrupt:
-            print("Inventory watcher stopped.")
-            return 0
-    if args.command == "test-costco-inventory-notification":
-        return asyncio.run(test_costco_inventory_notification(args))
-    if args.command in {"probe-target-inventory", "watch-target-inventory"}:
-        try:
-            return asyncio.run(run_target_inventory(args, watch=args.command == "watch-target-inventory"))
-        except KeyboardInterrupt:
-            print("Target watcher stopped.")
-            return 0
-    if args.command == "simulate":
-        run_simulation()
-        return 0
-    if args.command == "notify-test":
-        return asyncio.run(notify_test(args.env_file, args.high_priority))
-    return 2
 
 
 def entrypoint():

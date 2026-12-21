@@ -6,16 +6,7 @@ from .adapters.costco_inventory import LISTING, CostcoInventoryAdapter
 from .listing_watch import watch_listing
 from .models import Availability, Vendor
 from .notifications import PushoverClient, listing_notification
-from .polling import DEFAULT_INTERVAL_SECONDS
-
-
-def validate_inventory_interval_range(bounds: tuple[int, int]) -> tuple[int, int]:
-    if len(bounds) != 2 or any(type(value) is not int for value in bounds):
-        raise ValueError("Inventory interval range requires two integer seconds values.")
-    low, high = bounds
-    if not 20 <= low <= high:
-        raise ValueError("Inventory interval range requires 20 <= minimum <= maximum seconds.")
-    return low, high
+from .polling import DEFAULT_INTERVAL_SECONDS, validate_inventory_interval_range
 
 
 async def watch_costco_inventory(
