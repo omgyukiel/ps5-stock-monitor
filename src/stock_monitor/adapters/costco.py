@@ -62,6 +62,8 @@ class CostcoProbeResult:
     delivery_zip_control_seen: bool = False
     delivery_tile_status_seen: bool = False
     delivery_unavailable_banner_seen: bool = False
+    delivery_lookup_error_seen: bool = False
+    browser_fetch_error_statuses: tuple[int, ...] = ()
 
 
 class _CostcoHTML(HTMLParser):
@@ -178,6 +180,9 @@ def parse_listing(html: str, zip_codes: tuple[str, ...] = ()) -> CostcoProbeResu
 
     section = _normalize(" ".join(parser.section_text))
     matched = parser.section_count == 1
+    lookup_error = matched and bool(re.search(
+        r"\bunable to determine (?:shipping|delivery) availability\b", section,
+    ))
     zip_controls = parser.zip_controls
     banner_zips = set(_BANNER.findall(section)) if matched else set()
     candidates = zip_controls | banner_zips
@@ -212,10 +217,13 @@ def parse_listing(html: str, zip_codes: tuple[str, ...] = ()) -> CostcoProbeResu
     # A clearly labeled standard-delivery tile is a listing-level clue even
     # when the public response omits its ZIP. It never verifies fulfillment.
     # Multiple distinct ZIPs make the context ambiguous, so do not alert.
-    if matched and len(base_zips) <= 1:
+    # A shipping lookup failure can display "Unavailable" alongside stale
+    # tiles. It is not inventory evidence and must not re-arm a restock alert.
+    if matched and not lookup_error and len(base_zips) <= 1:
         positive = bool(statuses & {"available", "in stock"})
-        negative = bool(statuses & {"unavailable", "out of stock"})
-        if positive and negative:
+        negative = "out of stock" in statuses
+        ambiguous = "unavailable" in statuses
+        if positive and (negative or ambiguous):
             clue = DeliveryClue.CONFLICTING
         elif positive:
             clue = DeliveryClue.AVAILABLE
@@ -238,6 +246,7 @@ def parse_listing(html: str, zip_codes: tuple[str, ...] = ()) -> CostcoProbeResu
         delivery_zip_control_seen=matched and bool(zip_controls),
         delivery_tile_status_seen=matched and bool(tile_states),
         delivery_unavailable_banner_seen=matched and bool(banner_zips),
+        delivery_lookup_error_seen=lookup_error,
     )
 
 

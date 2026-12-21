@@ -8,12 +8,12 @@ import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
 
 from stock_monitor.cli import main
-from stock_monitor.config import ConfigError, MonitorConfig, load_config, load_pushover_credentials
+from stock_monitor.config import ConfigError, MonitorConfig, PushoverCredentials, load_config, load_pushover_credentials
 from stock_monitor.models import Availability, Fulfillment, InventoryKey, StockObservation, Vendor
 from stock_monitor.policy import AlertDecision, evaluate_alert, LISTINGS
 
@@ -46,6 +46,53 @@ def observation(**overrides):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_polling_defaults_and_costco_override(self):
+        data = config_data()
+        original = MonitorConfig.model_validate(data)
+        for vendor in Vendor:
+            self.assertEqual(original.poll_interval(vendor), 60)
+        data["retailers"]["costco"]["poll_interval_seconds"] = 30
+        config = MonitorConfig.model_validate(data)
+        self.assertEqual(config.poll_interval(Vendor.COSTCO), 30)
+        self.assertEqual(config.poll_interval(Vendor.COSTCO, 45), 45)
+        self.assertEqual(config.poll_interval(Vendor.PLAYSTATION), 60)
+        with self.assertRaises(ValueError):
+            config.poll_interval(Vendor.COSTCO, 29)
+
+    def test_polling_minimums_and_strict_integer(self):
+        for vendor, invalid in (
+            ("costco", 29), ("costco", True), ("costco", "30"), ("costco", 30.5),
+            ("playstation", 59), ("bestbuy", 30), ("target", 30),
+        ):
+            with self.subTest(vendor=vendor, invalid=invalid):
+                data = config_data()
+                data["retailers"][vendor]["poll_interval_seconds"] = invalid
+                with self.assertRaises(ValidationError):
+                    MonitorConfig.model_validate(data)
+
+    def test_watcher_cli_uses_yaml_and_explicit_override(self):
+        data = config_data()
+        data["retailers"]["costco"]["poll_interval_seconds"] = 30
+        data["retailers"]["playstation"]["poll_interval_seconds"] = 90
+        config = MonitorConfig.model_validate(data)
+        credentials = PushoverCredentials(app_token="test-app", user_key="test-user")
+        for command, watcher, expected, extra in (
+            ("watch-costco", "watch_costco", 30, []),
+            ("watch-costco", "watch_costco", 45, ["--interval", "45"]),
+            ("watch-playstation", "watch_playstation", 90, []),
+            ("watch-playstation", "watch_playstation", 120, ["--interval", "120"]),
+        ):
+            with (
+                self.subTest(command=command, expected=expected),
+                patch("stock_monitor.cli.load_config", return_value=config),
+                patch("stock_monitor.cli.load_pushover_credentials", return_value=credentials),
+                patch("stock_monitor.cli.httpx.AsyncClient"),
+                patch(f"stock_monitor.cli.{watcher}", new_callable=AsyncMock, return_value=0) as run,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(main([command, "--acknowledge-site-terms", "--config", "test.yaml", *extra]), 0)
+                self.assertEqual(run.await_args.kwargs["interval_seconds"], expected)
+
     def test_valid_price_policy_with_deduplicated_zips(self):
         data = config_data()
         data["locations"]["zip_codes"] = ["00001", "00002", "00001"]

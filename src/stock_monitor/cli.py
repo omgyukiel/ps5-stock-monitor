@@ -13,9 +13,28 @@ from .adapters.costco_browser import CostcoBrowserAdapter, ZipSelection, ready
 from .adapters.playstation import PlayStationAdapter, ProbeStatus
 from .config import ConfigError, load_config, load_pushover_credentials
 from .costco_watch import CostcoRegionMonitor, watch_costco, watch_costco_regions
+from .models import Vendor
 from .notifications import DeliveryStatus, PushoverClient, PushoverMessage
-from .playstation_watch import MIN_INTERVAL_SECONDS, watch_playstation
+from .playstation_watch import watch_playstation
+from .polling import DEFAULT_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, validate_interval
 from .simulation import run_simulation
+
+
+def add_interval_argument(parser: argparse.ArgumentParser, vendor: Vendor) -> None:
+    parser.add_argument("--interval", type=int, default=None,
+                        help=f"Seconds between completed retailer checks (minimum {MIN_INTERVAL_SECONDS[vendor]}); "
+                             "overrides the local YAML setting")
+
+
+def valid_interval_override(vendor: Vendor, override: int | None) -> bool:
+    if override is None:
+        return True
+    try:
+        validate_interval(vendor, override)
+        return True
+    except ValueError as exc:
+        print(str(exc))
+        return False
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,8 +58,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     watch = sub.add_parser("watch-playstation", help="Foreground possible-restock alerts (experimental)")
     watch.add_argument("--acknowledge-site-terms", action="store_true")
-    watch.add_argument("--interval", type=int, default=MIN_INTERVAL_SECONDS,
-                       help="Seconds between check completions (minimum 60)")
+    add_interval_argument(watch, Vendor.PLAYSTATION)
+    watch.add_argument("--config", type=Path, default=None,
+                       help="Private YAML (defaults to config/monitor.local.yaml if present)")
     watch.add_argument("--env-file", type=Path, default=Path(".env"))
     watch.add_argument("--high-priority", action="store_true",
                        help="Explicitly allow Pushover quiet-hour override")
@@ -50,8 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     costco_watch = sub.add_parser("watch-costco", help="Foreground possible-delivery-restock alerts")
     costco_watch.add_argument("--acknowledge-site-terms", action="store_true")
     costco_watch.add_argument("--config", type=Path, default=Path("config/monitor.local.yaml"))
-    costco_watch.add_argument("--interval", type=int, default=MIN_INTERVAL_SECONDS,
-                              help="Seconds between check completions (minimum 60)")
+    add_interval_argument(costco_watch, Vendor.COSTCO)
     costco_watch.add_argument("--env-file", type=Path, default=Path(".env"))
     costco_watch.add_argument("--high-priority", action="store_true")
     for command, help_text in (
@@ -69,8 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
         if command.startswith("watch"):
             region_selection.add_argument("--all-regions", action="store_true",
                                           help="One isolated context per configured ZIP, serial checks")
-            browser.add_argument("--interval", type=int, default=MIN_INTERVAL_SECONDS,
-                                 help="Seconds between retailer reloads across all regions (minimum 60)")
+            add_interval_argument(browser, Vendor.COSTCO)
             browser.add_argument("--env-file", type=Path, default=Path(".env"))
             browser.add_argument("--high-priority", action="store_true")
     return parser
@@ -140,10 +158,15 @@ async def run_playstation_watch(args: argparse.Namespace) -> int:
     if not args.acknowledge_site_terms:
         print("The retailer restricts automated monitoring; --acknowledge-site-terms is required.")
         return 2
-    if args.interval < MIN_INTERVAL_SECONDS:
-        print("The minimum check interval is 60 seconds.")
+    if not valid_interval_override(Vendor.PLAYSTATION, args.interval):
         return 2
     try:
+        config_path = args.config or Path("config/monitor.local.yaml")
+        # Preserve standalone PlayStation usage without a private locations file.
+        if args.config is not None or config_path.exists():
+            interval = load_config(config_path).poll_interval(Vendor.PLAYSTATION, args.interval)
+        else:
+            interval = args.interval if args.interval is not None else DEFAULT_INTERVAL_SECONDS
         credentials = load_pushover_credentials(args.env_file)
     except ConfigError as exc:
         print(f"Configuration error: {exc}")
@@ -151,14 +174,14 @@ async def run_playstation_watch(args: argparse.Namespace) -> int:
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.CRITICAL)
     print("Experimental PlayStation listing watcher. Possible-restock alerts only; "
-          "shipping is unverified. Press Ctrl+C to stop.", flush=True)
+          f"shipping is unverified. Interval: {interval}s after completion. Press Ctrl+C to stop.", flush=True)
     async with (
         httpx.AsyncClient(follow_redirects=False) as retailer_http,
         httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as push_http,
     ):
         return await watch_playstation(
             PlayStationAdapter(retailer_http), PushoverClient(push_http, credentials),
-            interval_seconds=args.interval, high_priority=args.high_priority,
+            interval_seconds=interval, high_priority=args.high_priority,
         )
 
 
@@ -166,11 +189,11 @@ async def run_costco(args: argparse.Namespace, *, watch: bool) -> int:
     if not args.acknowledge_site_terms:
         print("Costco restricts automated monitoring; --acknowledge-site-terms is required.")
         return 2
-    if watch and args.interval < MIN_INTERVAL_SECONDS:
-        print("The minimum check interval is 60 seconds.")
+    if watch and not valid_interval_override(Vendor.COSTCO, args.interval):
         return 2
     try:
         config = load_config(args.config)
+        interval = config.poll_interval(Vendor.COSTCO, args.interval) if watch else None
         credentials = load_pushover_credentials(args.env_file) if watch else None
     except ConfigError as exc:
         print(f"Configuration error: {exc}")
@@ -181,13 +204,13 @@ async def run_costco(args: argparse.Namespace, *, watch: bool) -> int:
         adapter = CostcoAdapter(retailer_http, config.locations.zip_codes)
         if watch:
             print("Experimental Costco bundle watcher. Delivery clues only; no ZIPs sent. "
-                  "Press Ctrl+C to stop.", flush=True)
+                  f"Interval: {interval}s after completion. Press Ctrl+C to stop.", flush=True)
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False
             ) as push_http:
                 return await watch_costco(
                     adapter, PushoverClient(push_http, credentials),
-                    interval_seconds=args.interval, high_priority=args.high_priority,
+                    interval_seconds=interval, high_priority=args.high_priority,
                 )
         result = await adapter.probe()
 
@@ -211,6 +234,10 @@ def print_costco_diagnostic(result: CostcoProbeResult, *, browser: bool = False)
     print(f"Delivery ZIP control found: {result.delivery_zip_control_seen}")
     print(f"Standard-delivery tile status found: {result.delivery_tile_status_seen}")
     print(f"Delivery out-of-stock banner found: {result.delivery_unavailable_banner_seen}")
+    print(f"Shipping availability lookup error found: {result.delivery_lookup_error_seen}")
+    if browser:
+        statuses = ", ".join(map(str, result.browser_fetch_error_statuses)) or "none observed"
+        print(f"First-party browser fetch/XHR error statuses: {statuses} (endpoint not identified)")
     print(f"Displayed ZIP match: {result.location_match.value}")
     print(f"Warehouse context present (ignored for shipping): {result.warehouse_status_seen}")
     print(f"Cart control within product section: {result.cart_control_seen}")
@@ -225,12 +252,12 @@ async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
     if not args.acknowledge_site_terms:
         print("Costco restricts automated monitoring; --acknowledge-site-terms is required.")
         return 2
-    if watch and args.interval < MIN_INTERVAL_SECONDS:
-        print("The minimum check interval is 60 seconds.")
+    if watch and not valid_interval_override(Vendor.COSTCO, args.interval):
         return 2
     all_regions = watch and args.all_regions
     try:
         config = load_config(args.config)
+        interval = config.poll_interval(Vendor.COSTCO, args.interval) if watch else None
         if not 1 <= args.region <= len(config.locations.zip_codes):
             print("Region number is outside the configured ZIP list.")
             return 2
@@ -259,8 +286,8 @@ async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
             regions = []
             for index in indices:
                 if regions:
-                    print(f"Waiting {args.interval}s before opening Costco region #{index}.", flush=True)
-                    await asyncio.sleep(args.interval)
+                    print(f"Waiting {interval}s before opening Costco region #{index}.", flush=True)
+                    await asyncio.sleep(interval)
                 context = await browser.new_context(accept_downloads=False)
                 stack.push_async_callback(context.close)
                 page = await context.new_page()
@@ -292,6 +319,8 @@ async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
                 result = await adapter.wait_for_delivery()
                 print_costco_diagnostic(result, browser=True)
                 if not ready(result):
+                    if result.delivery_lookup_error_seen:
+                        print("Costco could not determine shipping availability; this is not out-of-stock evidence.")
                     print("Matching delivery context not established; stopped.")
                     return 1
                 if not watch:
@@ -299,9 +328,10 @@ async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
                     return 0
                 if not all_regions:
                     adapter.prime(result)
-                    print("Experimental Costco browser watcher started. Ctrl+C to stop.", flush=True)
+                    print(f"Experimental Costco browser watcher started. Interval: {interval}s after completion. "
+                          "Ctrl+C to stop.", flush=True)
                     return await watch_costco(
-                        adapter, notifier, interval_seconds=args.interval,
+                        adapter, notifier, interval_seconds=interval,
                         high_priority=args.high_priority, require_selected_region=True,
                     )
                 # Consume the first matching observation immediately, including
@@ -311,10 +341,10 @@ async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
                     return 1
                 regions.append(region)
             print(f"Costco watcher started for {len(regions)} isolated regions. "
-                  f"One reload every {args.interval}s after completion, round-robin. Ctrl+C to stop.",
+                  f"One reload every {interval}s after completion, round-robin. Ctrl+C to stop.",
                   flush=True)
             return await watch_costco_regions(
-                regions, notifier, interval_seconds=args.interval, high_priority=args.high_priority,
+                regions, notifier, interval_seconds=interval, high_priority=args.high_priority,
             )
     except Error:
         print("Browser startup or navigation failed. Check the Chromium installation; no retry.")
@@ -335,6 +365,8 @@ def main(argv: list[str] | None = None) -> int:
         ceiling = config.price_policy.ceiling
         print(f"Standalone price ceiling: ${ceiling:.2f}" if ceiling is not None else "Standalone price ceiling unset; price-filtered alerts disabled.")
         print(f"Configured retailers: {len(config.retailers)} (not live integrations)")
+        for vendor in Vendor:
+            print(f"{vendor.value} polling interval: {config.poll_interval(vendor)}s")
         return 0
     if args.command == "probe-playstation":
         return asyncio.run(probe_playstation(args.acknowledge_site_terms))

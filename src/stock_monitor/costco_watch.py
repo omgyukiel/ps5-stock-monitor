@@ -6,8 +6,10 @@ from datetime import datetime, timezone
 
 from .adapters.costco import LISTING, CostcoAdapter, CostcoProbeResult, LocationMatch
 from .adapters.costco_browser import CostcoBrowserAdapter, ready
-from .listing_watch import ListingEpisode, MIN_INTERVAL_SECONDS, watch_listing
+from .listing_watch import ListingEpisode, watch_listing
+from .models import Vendor
 from .notifications import PushoverClient, PushoverMessage
+from .polling import DEFAULT_INTERVAL_SECONDS, validate_interval
 
 
 def costco_message(
@@ -32,16 +34,19 @@ async def watch_costco(
     adapter: CostcoAdapter | CostcoBrowserAdapter,
     notifier: PushoverClient,
     *,
-    interval_seconds: int = MIN_INTERVAL_SECONDS,
+    interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     high_priority: bool = False,
     checks: int | None = None,
     require_selected_region: bool = False,
 ) -> int:
     return await watch_listing(
-        adapter.probe, notifier, retailer="Costco",
-        usable=(ready if require_selected_region else lambda result: result.product_section_matched),
+        adapter.probe, notifier, vendor=Vendor.COSTCO, retailer="Costco",
+        usable=(ready if require_selected_region else lambda result: result.product_section_matched
+                and not result.delivery_lookup_error_seen),
         details=lambda result: f"delivery clue: {result.delivery_clue.value}, "
-                               f"location match: {result.location_match.value}",
+                               f"location match: {result.location_match.value}, "
+                               f"shipping lookup error: {result.delivery_lookup_error_seen}, "
+                               f"first-party fetch errors: {result.browser_fetch_error_statuses}",
         message=lambda result: costco_message(result, high_priority=high_priority),
         interval_seconds=interval_seconds, checks=checks,
     )
@@ -60,7 +65,9 @@ class CostcoRegionMonitor:
         if not ready(result):
             print(f"Costco region #{self.number}: unusable delivery evidence "
                   f"({result.status.value}, HTTP {result.http_status or 'n/a'}, "
-                  f"location match: {result.location_match.value}). Stopped; no automatic retry.",
+                  f"location match: {result.location_match.value}, "
+                  f"shipping lookup error: {result.delivery_lookup_error_seen}, "
+                  f"first-party fetch errors: {result.browser_fetch_error_statuses}). Stopped; no automatic retry.",
                   flush=True)
             return False
         print(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} "
@@ -82,7 +89,7 @@ class CostcoRegionMonitor:
 
 async def watch_costco_regions(
     regions: list[CostcoRegionMonitor], notifier: PushoverClient, *,
-    interval_seconds: int = MIN_INTERVAL_SECONDS, high_priority: bool = False,
+    interval_seconds: int = DEFAULT_INTERVAL_SECONDS, high_priority: bool = False,
     checks: int | None = None,
 ) -> int:
     """Round-robin with a single shared retailer-navigation budget.
@@ -91,8 +98,9 @@ async def watch_costco_regions(
     If a context loses delivery verification or is blocked, stop the whole
     watch instead of rotating to other contexts or silently losing coverage.
     """
-    if interval_seconds < MIN_INTERVAL_SECONDS or not regions:
-        raise ValueError("At least one region and a 60-second minimum interval are required")
+    validate_interval(Vendor.COSTCO, interval_seconds)
+    if not regions:
+        raise ValueError("At least one Costco region is required")
     if len({region.number for region in regions}) != len(regions):
         raise ValueError("Duplicate region numbers")
     completed = 0

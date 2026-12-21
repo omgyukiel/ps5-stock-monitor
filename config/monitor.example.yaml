@@ -7,7 +7,8 @@ price_policy:
   standalone_msrp: 649.99 # US MSRP effective 2026-04-02; verify future changes
   max_markup: 100
 retailers:
-  costco: {shipping: true, pickup: false}
-  playstation: {shipping: true, pickup: false}
-  bestbuy: {shipping: true, pickup: true, first_party_only: true}
-  target: {shipping: true, pickup: true, first_party_only: true}
+  # Seconds after a completed check, across all regions for that retailer.
+  costco: {shipping: true, pickup: false, poll_interval_seconds: 60} # minimum 30
+  playstation: {shipping: true, pickup: false, poll_interval_seconds: 60}
+  bestbuy: {shipping: true, pickup: true, first_party_only: true, poll_interval_seconds: 60}
+  target: {shipping: true, pickup: true, first_party_only: true, poll_interval_seconds: 60}

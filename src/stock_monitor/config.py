@@ -8,9 +8,10 @@ from typing import Literal
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, ValidationError, field_validator, model_validator
 
 from .models import Vendor
+from .polling import DEFAULT_INTERVAL_SECONDS, validate_interval
 
 
 class ConfigError(ValueError):
@@ -65,6 +66,7 @@ class RetailerSettings(SettingsModel):
     shipping: StrictBool
     pickup: StrictBool
     first_party_only: StrictBool = True
+    poll_interval_seconds: StrictInt = DEFAULT_INTERVAL_SECONDS
 
     @field_validator("first_party_only")
     @classmethod
@@ -83,10 +85,16 @@ class MonitorConfig(SettingsModel):
     def check_retailers(self):
         if set(self.retailers) != set(Vendor):
             raise ValueError("Configuration must define the four supported retailers")
+        for vendor, settings in self.retailers.items():
+            validate_interval(vendor, settings.poll_interval_seconds)
         for vendor in (Vendor.COSTCO, Vendor.PLAYSTATION):
             if self.retailers[vendor].pickup:
                 raise ValueError("Pickup is not supported for this retailer")
         return self
+
+    def poll_interval(self, vendor: Vendor, override: int | None = None) -> int:
+        seconds = self.retailers[vendor].poll_interval_seconds if override is None else override
+        return validate_interval(vendor, seconds)
 
 
 class PushoverCredentials(SettingsModel):
@@ -109,7 +117,7 @@ def load_config(path: Path) -> MonitorConfig:
         # YAML and Pydantic exceptions can embed private inputs. Never print them.
         raise ConfigError(
             "Invalid or missing local configuration. Check quoted ZIP codes, radius, "
-            "price policy, and retailer settings against config/monitor.example.yaml."
+            "price policy, and retailer settings (including polling minimums) against config/monitor.example.yaml."
         ) from None
 
 

@@ -7,8 +7,8 @@ from typing import Protocol, TypeVar
 
 from .adapters.public_page import PageSignal, ProbeStatus
 from .notifications import PushoverClient, PushoverMessage
-
-MIN_INTERVAL_SECONDS = 60
+from .models import Vendor
+from .polling import DEFAULT_INTERVAL_SECONDS, validate_interval
 
 
 class ListingEpisode:
@@ -37,12 +37,11 @@ R = TypeVar("R", bound=ProbeResult)
 
 async def watch_listing(
     probe: Callable[[], Awaitable[R]], notifier: PushoverClient,
-    *, retailer: str, usable: Callable[[R], bool], details: Callable[[R], str],
-    message: Callable[[R], PushoverMessage], interval_seconds: int = MIN_INTERVAL_SECONDS,
+    *, vendor: Vendor, retailer: str, usable: Callable[[R], bool], details: Callable[[R], str],
+    message: Callable[[R], PushoverMessage], interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     checks: int | None = None,
 ) -> int:
-    if interval_seconds < MIN_INTERVAL_SECONDS:
-        raise ValueError("Interval must be at least 60 seconds")
+    validate_interval(vendor, interval_seconds)
     gate = ListingEpisode()
     completed = 0
     while checks is None or completed < checks:
@@ -53,7 +52,7 @@ async def watch_listing(
             return 1
         if not usable(result):
             print("The product purchase section could not be established. "
-                  "Stopped rather than repeatedly checking unrecognized markup.", flush=True)
+                  f"Details: {details(result)}. Stopped rather than repeatedly checking unrecognized markup.", flush=True)
             return 1
 
         print(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} "

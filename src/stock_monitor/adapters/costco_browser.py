@@ -17,7 +17,7 @@ from .costco import (
 from .public_page import ProbeStatus
 
 if TYPE_CHECKING:
-    from playwright.async_api import Locator, Page
+    from playwright.async_api import Locator, Page, Response
 
 
 def is_listing_url(url: str) -> bool:
@@ -40,6 +40,8 @@ def ready(result: CostcoProbeResult) -> bool:
     return (
         result.status is ProbeStatus.PARSED
         and result.product_section_matched
+        and not result.delivery_lookup_error_seen
+        and 429 not in result.browser_fetch_error_statuses
         and result.location_match is LocationMatch.CONFIGURED
         and result.delivery_clue in (DeliveryClue.AVAILABLE, DeliveryClue.UNAVAILABLE)
     )
@@ -58,13 +60,33 @@ class CostcoBrowserAdapter:
         self._zip_code = zip_code
         self._http_status: int | None = None
         self._initial: CostcoProbeResult | None = None
+        self._fetch_errors: set[int] = set()
+        self._page.on("response", self._observe_response)
         self.selection_diagnostic = "not attempted"
 
+    def _observe_response(self, response: "Response") -> None:
+        """Observe status codes only from normal first-party fetch/XHR traffic.
+
+        No request URLs, headers, bodies or data are stored or printed.
+        Codes are not attributed to a particular inventory endpoint.
+        """
+        try:
+            parts = urlsplit(response.url)
+            host = parts.hostname or ""
+            if (parts.scheme == "https" and (host == "costco.com" or host.endswith(".costco.com"))
+                    and response.request.resource_type in {"fetch", "xhr"}
+                    and response.status in {403, 429, 500, 502, 503, 504}):
+                self._fetch_errors.add(response.status)
+        except Exception:
+            pass
+
     def _failure(self, status: ProbeStatus) -> CostcoProbeResult:
-        return replace(parse_listing(""), status=status, http_status=self._http_status)
+        return replace(parse_listing(""), status=status, http_status=self._http_status,
+                       browser_fetch_error_statuses=tuple(sorted(self._fetch_errors)))
 
     async def _navigate(self, *, reload: bool) -> CostcoProbeResult | None:
         self._http_status = None
+        self._fetch_errors.clear()
         try:
             if reload:
                 if not is_listing_url(self._page.url):
@@ -106,7 +128,8 @@ class CostcoBrowserAdapter:
             html = await self._page.content()
             if len(html.encode("utf-8")) > MAX_HTML_BYTES:
                 return self._failure(ProbeStatus.RESPONSE_TOO_LARGE)
-            return replace(parse_listing(html, (self._zip_code,)), http_status=self._http_status)
+            return replace(parse_listing(html, (self._zip_code,)), http_status=self._http_status,
+                           browser_fetch_error_statuses=tuple(sorted(self._fetch_errors)))
         except Exception:
             return self._failure(ProbeStatus.REQUEST_FAILED)
 
@@ -188,8 +211,18 @@ class CostcoBrowserAdapter:
         try:
             for attempt in range(attempts):
                 result = await self._snapshot()
+                if 429 in result.browser_fetch_error_statuses or (
+                    result.delivery_lookup_error_seen and 403 in result.browser_fetch_error_statuses
+                ):
+                    self.selection_diagnostic = (
+                        f"site fetch denied or throttled ({result.browser_fetch_error_statuses}); stopped"
+                    )
+                    return ZipSelection.STOPPED
                 if ready(result):
                     self.selection_diagnostic = "already matched; no form needed"
+                    return ZipSelection.ALREADY_MATCHED
+                if result.location_match is LocationMatch.CONFIGURED and result.delivery_lookup_error_seen:
+                    self.selection_diagnostic = "ZIP already matches but shipping lookup failed; no repeat submission"
                     return ZipSelection.ALREADY_MATCHED
                 if (
                     result.status not in (ProbeStatus.PARSED, ProbeStatus.UNRECOGNIZED_PRODUCT)
@@ -241,7 +274,7 @@ class CostcoBrowserAdapter:
             # tree. It was identified before opening; require the same URL,
             # no detected challenge/error, and the verified dialog above.
             if (status.status not in (ProbeStatus.PARSED, ProbeStatus.UNRECOGNIZED_PRODUCT)
-                    or not is_listing_url(self._page.url)):
+                    or not is_listing_url(self._page.url) or 429 in status.browser_fetch_error_statuses):
                 self.selection_diagnostic = "listing not recognized after opening drawer"
                 return ZipSelection.STOPPED
             phase = "filling ZIP field"
@@ -278,6 +311,10 @@ class CostcoBrowserAdapter:
         for attempt in range(attempts):
             last = await self._snapshot()
             if ready(last):
+                return last
+            if 429 in last.browser_fetch_error_statuses or (
+                last.delivery_lookup_error_seen and 403 in last.browser_fetch_error_statuses
+            ):
                 return last
             if last.status not in (ProbeStatus.PARSED, ProbeStatus.UNRECOGNIZED_PRODUCT):
                 return last

@@ -22,9 +22,40 @@ class FakePage:
         self.reload = AsyncMock(return_value=SimpleNamespace(status=status))
         self.content = AsyncMock(return_value=html)
         self.title = AsyncMock(return_value=title)
+        self.on = MagicMock()
 
 
 class BrowserAdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shipping_lookup_error_waits_for_real_status_without_reload(self):
+        error = page("<div>Sorry, we are unable to determine shipping availability.</div>" + shipping("Unavailable"))
+        fake = FakePage(error)
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        first = await adapter.wait_for_delivery(attempts=1)
+        self.assertTrue(first.delivery_lookup_error_seen)
+        self.assertFalse(ready(first))
+        fake.content.side_effect = [error, page(shipping("Out of Stock"))]
+        with patch("stock_monitor.adapters.costco_browser.asyncio.sleep", new_callable=AsyncMock):
+            self.assertTrue(ready(await adapter.wait_for_delivery(attempts=2)))
+        fake.reload.assert_not_awaited()
+
+    async def test_fetch_error_codes_are_sanitized_and_denial_stops_wait(self):
+        fake = FakePage(page("<div>Sorry, we are unable to determine shipping availability.</div>" + shipping("Unavailable")))
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        event, observe = fake.on.call_args.args
+        self.assertEqual(event, "response")
+        for host, status, resource_type in (
+            ("www.costco.com", 403, "xhr"), ("www.costco.com", 503, "fetch"),
+            ("another.example", 429, "fetch"), ("www.costco.com", 429, "image"),
+        ):
+            observe(SimpleNamespace(url=f"https://{host}/private-marker", status=status,
+                                    request=SimpleNamespace(resource_type=resource_type)))
+        result = await adapter.wait_for_delivery(attempts=3)
+        self.assertEqual(result.browser_fetch_error_statuses, (403, 503))
+        self.assertTrue(result.delivery_lookup_error_seen)
+        self.assertFalse(ready(result))
+        self.assertNotIn("private-marker", repr(result))
+        fake.content.assert_awaited_once()
+        fake.reload.assert_not_awaited()
     async def test_setup_uses_one_navigation_and_primes_first_watch_check(self):
         rendered = page(shipping("Out of Stock", "00001-1234"))
         fake = FakePage(rendered)

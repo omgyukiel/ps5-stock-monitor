@@ -53,6 +53,20 @@ class RegionalTests(unittest.IsolatedAsyncioTestCase):
         sleep.assert_awaited_with(60)
         notifier.send.assert_not_awaited()
 
+    async def test_thirty_second_schedule_and_floor(self):
+        adapter = AsyncMock()
+        adapter.probe.return_value = result(1, "Out of Stock")
+        regions = [CostcoRegionMonitor(1, adapter)]
+        notifier = AsyncMock()
+        with contextlib.redirect_stdout(io.StringIO()):
+            with patch("stock_monitor.costco_watch.asyncio.sleep", new_callable=AsyncMock) as sleep:
+                self.assertEqual(await watch_costco_regions(regions, notifier, interval_seconds=30, checks=2), 0)
+                self.assertEqual(sleep.await_count, 2)
+                sleep.assert_awaited_with(30)
+                with self.assertRaises(ValueError):
+                    await watch_costco_regions(regions, notifier, interval_seconds=29, checks=1)
+                self.assertEqual(adapter.probe.await_count, 2)
+
     async def test_lost_region_stops_all_contexts_not_rotating(self):
         one, two, three = AsyncMock(), AsyncMock(), AsyncMock()
         one.probe.return_value = result(1, "Out of Stock")

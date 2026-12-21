@@ -59,10 +59,29 @@ class CostcoParsingTests(unittest.TestCase):
             self.assertEqual(result.delivery_clue, DeliveryClue.UNKNOWN)
 
     def test_unavailable_delivery_does_not_get_overridden_by_warehouse(self):
-        result = parse_listing(page(shipping("Unavailable") +
+        result = parse_listing(page(shipping("Out of Stock") +
                                     "<button>Change My Warehouse</button><span>In Stock</span>"), ZIPS)
         self.assertEqual(result.delivery_clue, DeliveryClue.UNAVAILABLE)
         self.assertEqual(result.page_signal, PageSignal.UNAVAILABLE_INDICATOR)
+
+    def test_bare_unavailable_is_not_confirmed_out_of_stock(self):
+        result = parse_listing(page(shipping("Unavailable")), ZIPS)
+        self.assertEqual(result.delivery_clue, DeliveryClue.UNKNOWN)
+        self.assertEqual(result.page_signal, PageSignal.UNKNOWN)
+
+    def test_shipping_lookup_error_is_unknown_even_with_stale_tiles(self):
+        banner = "<div>Sorry, we are unable to determine shipping availability. Please try again later or change your delivery ZIP code.</div>"
+        for status in ("Unavailable", "Out of Stock", "Available"):
+            with self.subTest(status=status):
+                result = parse_listing(page(banner + shipping(status) +
+                                            "<div>In-Warehouse Out of Stock</div>"), ZIPS)
+                self.assertEqual(result.location_match, LocationMatch.CONFIGURED)
+                self.assertTrue(result.delivery_lookup_error_seen)
+                self.assertEqual(result.delivery_clue, DeliveryClue.UNKNOWN)
+                self.assertEqual(result.page_signal, PageSignal.UNKNOWN)
+        healthy = parse_listing(page(shipping("Out of Stock"), after=banner), ZIPS)
+        self.assertFalse(healthy.delivery_lookup_error_seen)
+        self.assertEqual(healthy.page_signal, PageSignal.UNAVAILABLE_INDICATOR)
 
     def test_conflicting_status_and_multiple_zips_are_not_positive(self):
         mixed = parse_listing(page(shipping() + shipping("Unavailable")), ZIPS)
@@ -174,7 +193,7 @@ class CostcoTransportTests(unittest.IsolatedAsyncioTestCase):
 
 class CostcoWatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_delivery_only_notifications_and_deduplication(self):
-        negative = page(shipping("Unavailable"))
+        negative = page(shipping("Out of Stock"))
         positive = page(shipping())
         warehouse = page("<button>Change My Warehouse</button><span>In Stock</span>")
         bodies = iter([negative, warehouse, positive, positive, warehouse, negative, positive])
