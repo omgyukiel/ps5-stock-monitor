@@ -113,6 +113,9 @@ class BestBuyBrowserAdapter:
 
 STORE_LOCATOR = "https://www.bestbuy.com/site/store-locator"
 SKU = LISTING.product_id
+_STORE_DISTANCE = re.compile(r"\b\d+(?:\.\d+)?\s+(?:miles?|mi)\s+away\b", re.I)
+_STORE_RESULT_CHECKS = 16
+_STORE_STABLE_CHECKS = 3
 MARKERS = {
     "Unavailable button": f"pdp-unavailable-{SKU}",
     "Pickup not available": f"pdp-high-velocity-sku-pickup-unavailable-{SKU}",
@@ -165,6 +168,57 @@ class BestBuyRegionalBrowserAdapter:
         return bool(self._blocked or _ACCESS_MARKERS.search(await self._page.title())
                     or _ACCESS_MARKERS.search(await self._page.locator("body").inner_text(timeout=5000)))
 
+    def _visible_store_cards(self):
+        return self._page.locator(".shop-location-card").filter(visible=True)
+
+    async def _store_snapshot(self) -> tuple[tuple[str, str], ...] | None:
+        """Read only displayed store identities/distances in DOM order.
+
+        The heading can change before the cards do. Include the displayed
+        distance, since overlapping ZIP searches may have the same store names.
+        Read rows atomically to avoid mixing identities and distances if the
+        locator updates in between separate DOM reads.
+        """
+        rows = await self._visible_store_cards().evaluate_all(
+            """cards => cards.map(card => [
+                card.querySelector('h2, [role="heading"][aria-level="2"]')?.innerText ?? '',
+                card.innerText
+            ])"""
+        )
+        snapshot = []
+        for name, text in rows:
+            name = " ".join(name.split())
+            distance = _STORE_DISTANCE.search(text)
+            if not name or distance is None:
+                return None
+            snapshot.append((name, " ".join(distance.group().lower().split())))
+        return tuple(snapshot)
+
+    async def _wait_for_store_results(self, results, invalid, before, already_matching):
+        """Wait for refreshed, settled cards after the single ZIP submission."""
+        previous = None
+        stable = 0
+        for attempt in range(_STORE_RESULT_CHECKS):
+            if await self._restricted():
+                return self._failure(ProbeStatus.HTTP_ERROR, "Access restriction during ZIP search")
+            if await invalid.first.is_visible():
+                return self._failure(ProbeStatus.REQUEST_FAILED, "Store locator rejected the ZIP input")
+            current = await self._store_snapshot() if await results.is_visible() else None
+            # When a different ZIP was displayed before Update, the old
+            # nonempty cards are not evidence for the new ZIP, even when its
+            # heading has appeared. No additional requests are made here.
+            if current and (already_matching or current != before):
+                stable = stable + 1 if current == previous else 1
+                if stable >= _STORE_STABLE_CHECKS:
+                    return current
+            else:
+                stable = 0
+            previous = current if stable else None
+            if attempt + 1 < _STORE_RESULT_CHECKS:
+                await asyncio.sleep(1)
+        return self._failure(ProbeStatus.REQUEST_FAILED,
+                             "Store cards did not refresh and stabilize for the requested ZIP")
+
     async def _select_store(self) -> RegionalResult | None:
         page = self._page
         self._phase = "store_locator_navigation"
@@ -187,6 +241,13 @@ class BestBuyRegionalBrowserAdapter:
         await asyncio.sleep(2)
         if await self._restricted():
             return self._failure(ProbeStatus.HTTP_ERROR, "Access restriction before ZIP entry")
+        results = page.get_by_role("heading", name=f"Stores Near {self.zip_code}", exact=True)
+        self._phase = "store_initial_results"
+        before = await self._store_snapshot()
+        if before is None:
+            return self._failure(ProbeStatus.REQUEST_FAILED, "Initial store cards could not be identified")
+        already_matching = await results.is_visible()
+        self._phase = "store_zip_input"
         await field.click(timeout=10_000)
         await field.press("ControlOrMeta+a", timeout=10_000)
         await field.press("Backspace", timeout=10_000)
@@ -198,27 +259,24 @@ class BestBuyRegionalBrowserAdapter:
         self._phase = "store_zip_submit"
         await update.click(timeout=10_000)
         self._phase = "store_zip_results"
-        results = page.get_by_role("heading", name=f"Stores Near {self.zip_code}", exact=True)
         invalid = page.get_by_text(re.compile(r"please enter (?:a )?valid zip\s*code", re.I)).filter(visible=True)
-        await results.or_(invalid).first.wait_for(timeout=15_000)
-        if await invalid.first.is_visible():
-            return self._failure(ProbeStatus.REQUEST_FAILED, "Store locator rejected the ZIP input")
-        if await self._restricted():
-            return self._failure(ProbeStatus.HTTP_ERROR, "Access restriction after ZIP search")
-        print(f"Best Buy ZIP {self.zip_code}: search results confirmed.", flush=True)
+        refreshed = await self._wait_for_store_results(results, invalid, before, already_matching)
+        if isinstance(refreshed, RegionalResult):
+            return refreshed
+        print(f"Best Buy ZIP {self.zip_code}: refreshed store results confirmed.", flush=True)
         self._phase = "store_card_lookup"
-        cards = page.locator(".shop-location-card")
-        card = (cards.filter(has=page.get_by_role("heading", name=self._requested_store, exact=True))
-                if self._requested_store else cards.first)
-        await card.wait_for(timeout=15_000)
-        if await card.count() != 1:
+        names = tuple(name for name, distance in refreshed)
+        self.store = self._requested_store or names[0]
+        if names.count(self.store) != 1:
             return self._failure(ProbeStatus.REQUEST_FAILED, "Expected one matching store card")
-        if self._requested_store is None:
-            self._phase = "store_first_card_name"
-            heading = card.get_by_role("heading", level=2).first
-            self.store = (await heading.inner_text(timeout=10_000)).strip()
-            if not self.store:
-                return self._failure(ProbeStatus.REQUEST_FAILED, "First store has no identifiable heading")
+        # Bind the click to the identity from the verified result list, not a
+        # potentially different first DOM card if the page re-renders.
+        card = self._visible_store_cards().filter(
+            has=page.get_by_role("heading", name=self.store, exact=True))
+        await card.wait_for(timeout=15_000)
+        if (await card.count() != 1 or not await results.is_visible()
+                or await self._store_snapshot() != refreshed):
+            return self._failure(ProbeStatus.REQUEST_FAILED, "Store results changed before selection")
         print(f"Best Buy ZIP {self.zip_code}: selected candidate store: {self.store}", flush=True)
         if await self._restricted():
             return self._failure(ProbeStatus.HTTP_ERROR, "Access restriction on store results")
