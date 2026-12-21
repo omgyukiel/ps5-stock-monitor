@@ -88,7 +88,7 @@ class CostcoInventoryAdapter:
 
     def __init__(self, client: httpx.AsyncClient, client_id: str):
         if not isinstance(client_id, str) or not client_id.strip():
-            raise ValueError("A permitted Costco inventory client ID is required")
+            raise ValueError("A Costco inventory client ID is required")
         self._client = client
         self._client_id = client_id.strip()
 

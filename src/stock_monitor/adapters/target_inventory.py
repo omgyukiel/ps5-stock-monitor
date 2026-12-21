@@ -1,4 +1,4 @@
-"""Experimental pickup-only Target inventory signal for explicitly permitted access."""
+"""Pickup-only Target inventory signal."""
 
 import re
 from dataclasses import dataclass
@@ -67,7 +67,7 @@ def parse_location_count(payload: object) -> int | None:
 class TargetInventoryAdapter:
     def __init__(self, client: httpx.AsyncClient, api_key: str, visitor_id: str):
         if not api_key.strip() or not visitor_id.strip():
-            raise ValueError("Permitted Target inventory key and visitor ID are required")
+            raise ValueError("Target inventory key and visitor ID are required")
         self._client, self._key, self._visitor_id = client, api_key, visitor_id
 
     async def probe(self, search_zip: str) -> TargetInventoryResult:

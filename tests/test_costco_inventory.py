@@ -201,7 +201,7 @@ class InventoryWatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages), 1)
         self.assertEqual(sleep.await_count, 0)
 
-    async def test_authorized_random_interval_is_sampled_after_each_check(self):
+    async def test_random_interval_is_sampled_after_each_check(self):
         with patch("stock_monitor.costco_inventory_watch.random.randint", side_effect=[20, 25, 22]) as draw:
             code, calls, messages, sleep = await self.exercise([False, True, True, False], interval_range=(20, 25))
         self.assertEqual(code, 0)
@@ -212,16 +212,15 @@ class InventoryWatchTests(unittest.IsolatedAsyncioTestCase):
 
 
 class InventoryCliTests(unittest.TestCase):
-    def test_no_permission_missing_id_or_invalid_interval_never_opens_client(self):
+    def test_missing_id_or_invalid_interval_never_opens_client(self):
         for args, env in (
-            (["probe-costco-inventory"], {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
-            (["watch-costco-inventory"], {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
-            (["probe-costco-inventory", "--confirm-permitted-access", "--env-file", "nonexistent-test.env"], {}),
-            (["watch-costco-inventory", "--confirm-permitted-access", "--interval", "29"],
+            (["watch-costco-inventory", "--env-file", "nonexistent-test.env"], {}),
+            (["probe-costco-inventory", "--env-file", "nonexistent-test.env"], {}),
+            (["watch-costco-inventory", "--interval", "29"],
              {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
-            (["watch-costco-inventory", "--confirm-permitted-access", "--interval-range", "19", "25"],
+            (["watch-costco-inventory", "--interval-range", "19", "25"],
              {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
-            (["watch-costco-inventory", "--confirm-permitted-access", "--interval-range", "25", "20"],
+            (["watch-costco-inventory", "--interval-range", "25", "20"],
              {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
         ):
             with patch.dict(os.environ, env, clear=True), patch("stock_monitor.cli.httpx.AsyncClient") as client:
@@ -240,7 +239,7 @@ class InventoryCliTests(unittest.TestCase):
               patch("stock_monitor.cli.load_pushover_credentials") as credentials,
               patch("stock_monitor.cli.load_config") as config,
               contextlib.redirect_stdout(io.StringIO()) as output):
-            self.assertEqual(main(["probe-costco-inventory", "--confirm-permitted-access"]), 0)
+            self.assertEqual(main(["probe-costco-inventory"]), 0)
         credentials.assert_not_called()
         config.assert_not_called()
         self.assertEqual(len(calls), 1)
@@ -259,7 +258,7 @@ class InventoryCliTests(unittest.TestCase):
                 with (patch.dict(os.environ, env, clear=True),
                       patch("stock_monitor.cli.httpx.AsyncClient", return_value=http),
                       contextlib.redirect_stdout(io.StringIO()) as output):
-                    self.assertEqual(main(["probe-costco-inventory", "--confirm-permitted-access",
+                    self.assertEqual(main(["probe-costco-inventory",
                                            "--env-file", str(env_file)]), 0)
                 self.assertNotIn(expected, output.getvalue())
 
@@ -279,7 +278,7 @@ class InventoryCliTests(unittest.TestCase):
                       patch("stock_monitor.application.watch_costco_inventory", new_callable=AsyncMock) as watch,
                       contextlib.redirect_stdout(io.StringIO())):
                     watch.return_value = 0
-                    self.assertEqual(main(["watch-costco-inventory", "--confirm-permitted-access",
+                    self.assertEqual(main(["watch-costco-inventory",
                                            "--config", str(config_path), *override]), 0)
                     self.assertEqual(watch.await_args.kwargs["interval_seconds"], expected)
 

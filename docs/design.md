@@ -16,7 +16,7 @@ CLI → preflight (all selected sources) → independent vendor tasks
 
 ## Responsibilities
 
-- `config.py`: strict source settings and guarded secret loading. Selected sources must have their private inputs and explicit permission. No credentials or raw exception metadata are printed.
+- `config.py`: strict source settings and guarded secret loading. Selected sources must have their private inputs. No credentials or raw exception metadata are printed.
 - `application.py`: preflight, async task supervision, resource ownership, and one-shot probe dispatch. Each vendor owns its HTTPX client; Best Buy owns a Firefox browser with one context per region. A single Pushover client serializes notifications, and the application prevents further sends after an uncertain or rejected delivery.
 - `adapters/`: retailer-specific identity and response validation. Shared bounded JSON retrieval rejects redirects, non-success status codes, oversized payloads, duplicate JSON keys and invalid data. Best Buy's page validation requires the correct product, selected store, first-party seller and consistent marker snapshots before a possible-restock signal.
 - `listing_watch.py`: repeated checks, serial scheduling and a separate episode per region; Costco/PlayStation use one unregionalized episode; Target uses round-robin.
@@ -32,4 +32,4 @@ The application starts selected vendor tasks together. An ordinary source failur
 
 ## Verification boundaries
 
-Offline tests protect response parsing, exact alert semantics, scheduling, notification formatting, failure isolation and resource cancellation. Mocked Playwright tests establish expected UI behavior, not live rendering or live regional concurrency. Live restock behavior and VPS operation require separately authorized manual validation.
+Offline tests protect response parsing, exact alert semantics, scheduling, notification formatting, failure isolation and resource cancellation. Mocked Playwright tests establish expected UI behavior, not live rendering or live regional concurrency. Live restock behavior and VPS operation require separate manual validation.

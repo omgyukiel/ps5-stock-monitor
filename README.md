@@ -13,7 +13,7 @@ A read-only Python monitor for the pinned PS5 Slim disc listings. It sends Pusho
 
 All delays occur **after** a check or cycle finishes. With two ZIPs, Target checks each approximately every 60 seconds plus processing time. Best Buy uses one signed-out Firefox browser with independent contexts for each ZIP. It selects the first returned store using the ordinary store locator UI, confirms the ZIP and store selection, then navigates to the pinned listing.
 
-Use these sources only with established permission for the particular automated access and polling cadence. The defaults express the configured monitoring strategy, not a retailer-authorized rate. Do not use a source or interval that is not permitted. One denied, throttled, malformed or otherwise unrecognized check stops that source; there is no retry, endpoint fallback, challenge solving, or access-control bypass. Native retailer notifications remain useful independent alternatives.
+Respect retailer access restrictions and request limits. One denied, throttled, malformed or otherwise unrecognized check stops that source; there is no retry, endpoint fallback, challenge solving, or access-control bypass. Native retailer notifications remain useful independent alternatives.
 
 ## Setup
 
@@ -26,16 +26,15 @@ uv run --locked --extra browser playwright install firefox
 
 The browser extra is optional for HTTP-only monitoring. For that case use `uv sync --locked`. All four vendors must be configured and enabled to run the complete monitor.
 
-1. Copy `.env.example` to `.env` if you do not already have one. Set your Pushover app token and user key. Supply private source identifiers only for sources you are permitted to use.
-2. Copy `config/monitor.example.yaml` to `config/monitor.local.yaml`. Enter your two quoted ZIPs under **both** Target and Best Buy. Costco and PlayStation Direct require no regional settings. Adjust the permitted polling intervals locally.
-3. Keep `permitted_access: false` until you have established permission for that particular source and cadence. Then set it to true locally, or use the explicit `--confirm-permitted-access` flag when running only authorized sources.
-4. Validate without any network requests:
+1. Copy `.env.example` to `.env` if you do not already have one. Set your Pushover app token and user key. Supply the required private source identifiers.
+2. Copy `config/monitor.example.yaml` to `config/monitor.local.yaml`. Enter your two quoted ZIPs under **both** Target and Best Buy. Costco and PlayStation Direct require no regional settings. Adjust polling intervals locally.
+3. Validate without any network requests:
 
 ```bash
 uv run --locked stock-monitor check-config
 ```
 
-The example intentionally has empty ZIP lists; it is not ready to watch regional vendors until you fill them. The check prints only the region count, cadence and local permission setting. Environment variables take precedence over the private `.env`.
+The example intentionally has empty ZIP lists; it is not ready to watch regional vendors until you fill them. The check prints only the region count and cadence. Environment variables take precedence over the private `.env`.
 
 ### Upgrading the experimental version
 
@@ -45,7 +44,7 @@ The old `locations`, `price_policy`, shipping/pickup flags, and ZIP-specific env
 cp -n config/monitor.example.yaml config/monitor.production.local.yaml
 ```
 
-Edit the new ignored file with your own ZIPs and permitted intervals. Existing Pushover and permitted source identifiers in `.env` still work; regional settings now come only from YAML. Copy the desired ZIPs from your previous private settings, not from a public example. The obsolete `BESTBUY_API_KEY`, `TARGET_INVENTORY_ZIPS`, and `BESTBUY_BROWSER_STORES` variables are no longer read. Best Buy now always uses the first returned store in the production workflow.
+Edit the new ignored file with your own ZIPs and intervals. Existing Pushover and source identifiers in `.env` still work; regional settings now come only from YAML. Copy the desired ZIPs from your previous private settings, not from a public example. The obsolete `BESTBUY_API_KEY`, `TARGET_INVENTORY_ZIPS`, and `BESTBUY_BROWSER_STORES` variables are no longer read. Best Buy now always uses the first returned store in the production workflow.
 
 ```bash
 uv run --locked stock-monitor check-config --config config/monitor.production.local.yaml
@@ -56,32 +55,32 @@ Once verified, back up your previous local file and rename the new file to `moni
 
 ## Run the monitor
 
-All enabled vendors (with established source permissions configured locally):
+All enabled vendors:
 
 ```bash
 uv run --locked --extra browser stock-monitor watch
 ```
 
-One permitted vendor, or a selected subset:
+One vendor, or a selected subset:
 
 ```bash
 uv run --locked stock-monitor watch --vendor costco
 uv run --locked --extra browser stock-monitor watch --vendor target --vendor bestbuy
 ```
 
-Set `enabled: false` for any retailer you do not intend to monitor. A selected disabled retailer is a configuration error for `watch`. An explicit one-shot probe can still inspect a disabled vendor if access is permitted. Use `--config PATH` and `--env-file PATH` for nondefault private settings.
+Set `enabled: false` for any retailer you do not intend to monitor. A selected disabled retailer is a configuration error for `watch`. An explicit one-shot probe can still inspect a disabled vendor. Use `--config PATH` and `--env-file PATH` for nondefault private settings.
 
 Local cadence settings:
-- Costco accepts a fixed interval of at least 30 seconds, or a two-integer range with minimum at least 20 seconds (sampled after each successful check). The default is `[20, 25]` only where permitted.
+- Costco accepts a fixed interval of at least 30 seconds, or a two-integer range with minimum at least 20 seconds (sampled after each successful check). The default is `[20, 25]`.
 - PlayStation Direct and Best Buy require at least 60 seconds; Target at least 30 seconds.
-- `--interval SECONDS` overrides a single selected vendor. Only a Costco watch accepts `--interval-range MIN MAX`. An override is not permission to ignore provider limits.
+- `--interval SECONDS` overrides a single selected vendor. Only a Costco watch accepts `--interval-range MIN MAX`. Respect provider limits when adjusting intervals.
 - Target's radius is fixed at 50 miles and the array is limited to at most 20 locations; an alert with 20 explicitly notes the result limit.
 
 Press Ctrl+C to shut down. Source tasks own their respective HTTPX client or browser resources, and share one Pushover HTTPX client and notifier. No auto-restart is performed. A source failure stops that vendor (all of its regions, if regional) while other vendors continue. A shared notification failure cancels all monitors to avoid silently missing alerts or sending duplicates. The process returns 2 on configuration failure, 1 on failure when it finishes, and 130 on Ctrl+C.
 
 ## Diagnostics
 
-Run a preferred adapter exactly once (Target checks each configured ZIP sequentially; Best Buy probes one concurrent cycle). These commands emit diagnostics, not restock notifications. They do not load Pushover credentials. The same source permissions are required.
+Run a preferred adapter exactly once (Target checks each configured ZIP sequentially; Best Buy probes one concurrent cycle). These commands emit diagnostics, not restock notifications. They do not load Pushover credentials.
 
 ```bash
 uv run --locked stock-monitor probe --vendor costco
@@ -121,8 +120,8 @@ Tests use synthetic responses, HTTPX MockTransport and mocked browser controls, 
 Start locally in a terminal. For migration to a VPS:
 1. Clone the repository into a dedicated non-root account, install uv, and sync the locked dependencies.
 2. Transfer only the private configuration and credentials using a secure channel. Restrict file permissions and keep logs private; regional alerts/logs can include the configured ZIP. Do not add these files to the public repository.
-3. Run a labeled Pushover test and individual permitted diagnostics. The HTTP-only vendors can run without a graphical desktop.
+3. Run a labeled Pushover test and individual diagnostics. The HTTP-only vendors can run without a graphical desktop.
 4. Best Buy uses **headed Firefox** and needs a working graphical display. A headless VPS is not yet a validated production environment for this workflow. Install the Playwright browser and its platform dependencies and establish a suitable normal display before including Best Buy. Do not switch rendering modes or other access methods to defeat restrictions.
-5. After testing, use your operating system's service manager or a persistent terminal. Do not configure automatic restarts that would immediately resume a stopped, throttled, or denied source. Review failures and authorization before restarting.
+5. After testing, use your operating system's service manager or a persistent terminal. Do not configure automatic restarts that would immediately resume a stopped, throttled, or denied source. Review failures before restarting.
 
 Live restock effectiveness, live simultaneous Best Buy regional execution, and VPS deployment remain to be validated. Tests establish behavior against recorded/synthetic evidence, not the correctness or continued availability of a retailer's service.

@@ -239,7 +239,7 @@ class RegionalTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(second_cancelled.is_set())
         notifier.send.assert_not_called()
 
-    def test_watch_permission_gate(self):
+    def test_regional_probe_and_watch_require_zips(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(main(["watch-bestbuy-browser"]), 2)
             self.assertEqual(main(["probe-bestbuy-browser", "--regional"]), 2)

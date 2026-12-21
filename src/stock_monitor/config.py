@@ -25,7 +25,6 @@ class SettingsModel(BaseModel):
 
 class SourceSettings(SettingsModel):
     enabled: StrictBool = True
-    permitted_access: StrictBool = False
 
 
 class CostcoSettings(SourceSettings):

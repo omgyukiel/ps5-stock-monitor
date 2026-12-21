@@ -1,4 +1,4 @@
-"""Bounded, strict JSON retrieval for explicitly permitted inventory sources."""
+"""Bounded, strict JSON retrieval for inventory sources."""
 
 import json
 from dataclasses import dataclass, field

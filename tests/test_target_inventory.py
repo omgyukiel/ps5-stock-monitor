@@ -92,9 +92,9 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CliTests(unittest.TestCase):
-    def test_permission_and_interval_gate_before_network(self):
+    def test_missing_regions_credentials_and_interval_gate_before_network(self):
         for args in (["probe-target-inventory"], ["watch-target-inventory"],
-                     ["watch-target-inventory", "--confirm-permitted-access", "--interval", "29"]):
+                     ["watch-target-inventory", "--interval", "29"]):
             with patch("stock_monitor.cli.httpx.AsyncClient") as client, contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(main(args), 2)
             client.assert_not_called()
@@ -112,7 +112,7 @@ class CliTests(unittest.TestCase):
               patch("stock_monitor.cli.load_pushover_credentials") as credentials,
               patch("stock_monitor.application.asyncio.sleep", new_callable=AsyncMock) as sleep,
               contextlib.redirect_stdout(io.StringIO())):
-            self.assertEqual(main(["probe", "--vendor", "target", "--config", "private.yaml", "--confirm-permitted-access", "--interval", "30"]), 0)
+            self.assertEqual(main(["probe", "--vendor", "target", "--config", "private.yaml", "--interval", "30"]), 0)
         self.assertEqual(calls, ["00001", "00002"])
         credentials.assert_not_called()
         sleep.assert_awaited_once_with(30)

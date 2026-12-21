@@ -1,24 +1,19 @@
 # Copy to monitor.local.yaml; enter private ZIPs only in that ignored file.
-# Confirm permitted access only if you have permission for the source and cadence.
 notifications:
   high_priority: false
 retailers:
   costco:
     enabled: true
-    permitted_access: false
     poll_interval_seconds: [20, 25]
   playstation:
     enabled: true
-    permitted_access: false
     poll_interval_seconds: 60
   target:
     enabled: true
-    permitted_access: false
     poll_interval_seconds: 30
     zip_codes: []
     radius_miles: 50
   bestbuy:
     enabled: true
-    permitted_access: false
     poll_interval_seconds: 60
     zip_codes: []

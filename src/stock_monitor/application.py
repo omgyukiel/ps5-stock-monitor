@@ -37,7 +37,7 @@ class SourcePlan:
 
 def prepare_sources(
     config: MonitorConfig, vendors: tuple[Vendor, ...], env: dict[str, str], *,
-    confirmed: bool = False, interval: int | None = None,
+    interval: int | None = None,
     interval_range: tuple[int, int] | None = None, page_only: bool = False,
     watch: bool = True,
 ) -> tuple[SourcePlan, ...]:
@@ -57,8 +57,6 @@ def prepare_sources(
         settings = config.retailers.source(vendor)
         if watch and not settings.enabled:
             raise ConfigError(f"{vendor.value} is disabled in private configuration.")
-        if not (settings.permitted_access or confirmed):
-            raise ConfigError(f"{vendor.value}: established permission is required for this source and cadence.")
         cadence = settings.poll_interval_seconds
         if interval is not None:
             cadence = interval

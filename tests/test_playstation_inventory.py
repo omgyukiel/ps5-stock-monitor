@@ -96,9 +96,9 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CliTests(unittest.TestCase):
-    def test_commands_require_permission_and_minimum_interval(self):
-        for args in (["probe-playstation-inventory"], ["watch-playstation-inventory"],
-                     ["watch-playstation-inventory", "--confirm-permitted-access", "--interval", "59"]):
+    def test_commands_require_minimum_interval(self):
+        for args in (["probe-playstation-inventory", "--interval", "59"],
+                     ["watch-playstation-inventory", "--interval", "59"]):
             with patch("stock_monitor.cli.httpx.AsyncClient") as client, contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(main(args), 2)
             client.assert_not_called()
@@ -108,6 +108,6 @@ class CliTests(unittest.TestCase):
         with (patch("stock_monitor.cli.httpx.AsyncClient", return_value=http),
               patch("stock_monitor.cli.load_pushover_credentials") as credentials,
               contextlib.redirect_stdout(io.StringIO()) as output):
-            self.assertEqual(main(["probe-playstation-inventory", "--confirm-permitted-access"]), 0)
+            self.assertEqual(main(["probe-playstation-inventory"]), 0)
         credentials.assert_not_called()
         self.assertIn("Stock status: outOfStock", output.getvalue())

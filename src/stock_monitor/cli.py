@@ -52,8 +52,6 @@ def build_parser():
                              required=action == "probe", help="Repeat for multiple watch vendors")
         command.add_argument("--config", type=Path, default=None)
         command.add_argument("--env-file", type=Path, default=Path(".env"))
-        command.add_argument("--confirm-permitted-access", action="store_true",
-                             help="Confirm established permission for selected sources and cadence")
         cadence = command.add_mutually_exclusive_group()
         cadence.add_argument("--interval", type=int)
         if action == "watch":
@@ -80,8 +78,7 @@ def check_config(path):
         cadence = source.poll_interval_seconds
         label = f"{cadence[0]}–{cadence[1]}s (random)" if isinstance(cadence, tuple) else f"{cadence}s"
         extra = f"; {len(source.zip_codes)} ZIPs (values hidden)" if isinstance(source, RegionalSettings) else ""
-        print(f"{vendor.value}: {'enabled' if source.enabled else 'disabled'}; {label}{extra}; "
-              f"permission {'confirmed locally' if source.permitted_access else 'not confirmed locally'}")
+        print(f"{vendor.value}: {'enabled' if source.enabled else 'disabled'}; {label}{extra}")
     print("Configuration valid. No credentials or live inventory checked.")
     return 0
 
@@ -107,7 +104,7 @@ def main(argv=None):
             raise ConfigError("--hold-open applies only to Best Buy probes.")
         requested_range = getattr(args, "interval_range", None)
         plans = prepare_sources(config, vendors, load_env(args.env_file), watch=watch,
-            confirmed=args.confirm_permitted_access, interval=args.interval,
+            interval=args.interval,
             interval_range=tuple(requested_range) if requested_range else None,
             page_only=getattr(args, "page_only", False))
         if watch:

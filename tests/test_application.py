@@ -98,17 +98,15 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(load_pushover_credentials(path).app_token.get_secret_value(), "test-override")
 
     def test_selected_vendor_only_requires_its_own_settings(self):
-        plans = prepare_sources(config(playstation={"permitted_access": True}), (Vendor.PLAYSTATION,), {})
+        plans = prepare_sources(config(), (Vendor.PLAYSTATION,), {})
         self.assertEqual(plans, (SourcePlan(Vendor.PLAYSTATION, 60),))
         with self.assertRaises(ConfigError):
-            prepare_sources(config(), (Vendor.PLAYSTATION,), {})
-        with self.assertRaises(ConfigError):
-            prepare_sources(config(), (Vendor.COSTCO,), {}, confirmed=True)
+            prepare_sources(config(), (Vendor.COSTCO,), {})
 
     def test_all_four_plans_preserve_cadence_and_region_coverage(self):
         c = config(target={"zip_codes": ["00001", "00002"]}, bestbuy={"zip_codes": ["00001", "00002"]})
         with fake_playwright():
-            plans = {p.vendor: p for p in prepare_sources(c, tuple(Vendor), ENV, confirmed=True)}
+            plans = {p.vendor: p for p in prepare_sources(c, tuple(Vendor), ENV)}
         self.assertEqual(plans[Vendor.COSTCO].interval_range, (20, 25))
         self.assertFalse(plans[Vendor.COSTCO].zip_codes)
         self.assertFalse(plans[Vendor.PLAYSTATION].zip_codes)
@@ -128,16 +126,16 @@ class ConfigTests(unittest.TestCase):
             ((Vendor.COSTCO, Vendor.COSTCO), {}),
         ]:
             with self.subTest(vendors=vendors, kwargs=kwargs), self.assertRaises(ConfigError):
-                prepare_sources(config(), vendors, ENV, confirmed=True, **kwargs)
-        self.assertEqual(prepare_sources(config(), (Vendor.COSTCO,), ENV, confirmed=True,
+                prepare_sources(config(), vendors, ENV, **kwargs)
+        self.assertEqual(prepare_sources(config(), (Vendor.COSTCO,), ENV,
                                          interval=40)[0].interval, 40)
-        self.assertEqual(prepare_sources(config(), (Vendor.COSTCO,), ENV, confirmed=True,
+        self.assertEqual(prepare_sources(config(), (Vendor.COSTCO,), ENV,
                                          interval_range=(24, 26))[0].interval_range, (24, 26))
 
     def test_cli_all_enabled_and_priority_config(self):
         c = MonitorConfig.model_validate({"notifications": {"high_priority": True},
             "retailers": {"bestbuy": {"enabled": False}, "target": {"enabled": False},
-                          "costco": {"permitted_access": True}, "playstation": {"permitted_access": True}}})
+                          "costco": {}, "playstation": {}}})
         with (patch("stock_monitor.cli.load_config", return_value=c),
               patch("stock_monitor.cli.load_env", return_value=ENV),
               patch("stock_monitor.cli.load_pushover_credentials", return_value=CREDS),
@@ -148,7 +146,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(run.await_args.kwargs["high_priority"])
 
     def test_cli_fails_preflight_before_any_task_or_pushover(self):
-        c = config(costco={"permitted_access": True}, playstation={"permitted_access": False})
+        c = config(costco={}, playstation={"enabled": False})
         with (patch("stock_monitor.cli.load_config", return_value=c),
               patch("stock_monitor.cli.load_env", return_value=ENV),
               patch("stock_monitor.cli.load_pushover_credentials") as credentials,
@@ -160,7 +158,7 @@ class ConfigTests(unittest.TestCase):
         credentials.assert_not_called()
 
     def test_cli_probe_never_loads_pushover(self):
-        with (patch("stock_monitor.cli.load_config", return_value=config(playstation={"permitted_access": True})),
+        with (patch("stock_monitor.cli.load_config", return_value=config()),
               patch("stock_monitor.cli.load_pushover_credentials") as credentials,
               patch("stock_monitor.cli.run_source", new_callable=AsyncMock, return_value=0) as run):
             self.assertEqual(main(["probe", "--vendor", "playstation", "--config", "private.yaml"]), 0)

@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from stock_monitor.adapters.bestbuy_browser import LISTING, BestBuyBrowserAdapter, matches_listing
 from stock_monitor.signals import ProbeStatus
 from stock_monitor.cli import main
+from stock_monitor.application import SourcePlan
+from stock_monitor.models import Vendor
+from test_application import fake_playwright
 
 
 def fake_page(text="Sold by Best Buy $649.99 Shipping Pickup ZIP code Sold Out", status=200, url=LISTING.url):
@@ -67,6 +70,8 @@ class BestBuyBrowserTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CliTests(unittest.TestCase):
-    def test_permission_gate(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(main(["probe-bestbuy-browser"]), 2)
+    def test_page_probe_preflight(self):
+        with (fake_playwright(), patch("stock_monitor.cli.run_source", new_callable=AsyncMock, return_value=0) as run,
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(main(["probe-bestbuy-browser"]), 0)
+        run.assert_awaited_once_with(SourcePlan(Vendor.BESTBUY, 60, page_only=True), hold_open=False)
