@@ -11,6 +11,9 @@ class ProbeStatus(StrEnum):
     HTTP_ERROR = "http_error"
     REQUEST_FAILED = "request_failed"
     NON_HTML = "non_html"
+    NON_JSON = "non_json"
+    INVALID_JSON = "invalid_json"
+    INVALID_INVENTORY = "invalid_inventory"
     RESPONSE_TOO_LARGE = "response_too_large"
     UNRECOGNIZED_PRODUCT = "unrecognized_product"
 

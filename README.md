@@ -109,6 +109,61 @@ uv run --locked stock-monitor watch-costco --acknowledge-site-terms
 
 Uses the existing Pushover credentials and private local YAML. The same foreground loop and deduplication rules apply to both retailers. Run each watcher in a separate terminal. One request per check, default interval 60 seconds after completion (minimum 30); `--interval 120` reduces traffic. An explicit negative delivery indicator re-arms an alert; a missing delivery section alone does not. If Costco returns 403, 429, redirects, or another unexpected HTTP response, stop rather than trying alternate identities or endpoints. No verified shipping alerts or warehouse pickup alerts are produced.
 
+## Costco JSON inventory adapter (experimental)
+
+This is the intended primary Costco adapter for future deployment **if permitted live validation succeeds**. It
+is independent of the unfinished HTML and browser implementations, which remain available for diagnostics.
+The JSON source is `GET https://www.costco.com/AjaxSCInventoryUpdate`, with the pinned bundle item number
+`1792105`, warehouse number `847`, and a locally supplied `clientId`. No ZIP is sent, selected, or polled.
+
+**Permission gate:** Costco's terms restrict automated access. Neither discovery of a JSON endpoint nor a successful
+manual browser request establishes permission. Only use these commands after confirming that Costco permits the
+specific automated source and request cadence. The `--confirm-permitted-access` flag is an explicit confirmation,
+not a grant of permission. No live HTTPX requests to this endpoint have been made during implementation.
+
+Set `COSTCO_INVENTORY_CLIENT_ID=YOUR_PERMITTED_CLIENT_ID` in the ignored local `.env` file (do not commit it or
+paste a session-specific ID into shared logs). The environment variable can also override the file value. Both
+commands accept `--env-file PATH` to use an alternative local file.
+
+```powershell
+uv run --locked stock-monitor probe-costco-inventory --confirm-permitted-access
+```
+
+The probe makes one GET, prints a sanitized status, validation reason and `in_stock`, `out_of_stock` or `unknown`,
+and exits. It requires neither YAML nor Pushover credentials. After a permitted successful probe:
+
+```powershell
+uv run --locked stock-monitor watch-costco-inventory --confirm-permitted-access
+```
+
+The watcher uses the existing Pushover `.env` credentials and one reusable HTTPX client for the retailer. It uses
+the Costco interval in `config/monitor.local.yaml` if present (or `--config PATH`), otherwise 60 seconds. An
+explicit `--interval 30` overrides that setting, subject to the existing 30-second minimum and any stricter source
+permission. A new ZIP configuration is not required; when an existing YAML is used it is validated normally but its
+ZIPs are not used by this adapter. Do not run other Costco watchers concurrently with this experiment.
+
+Validation requires HTTP 200, a bounded JSON response with a JSON media type, the expected item and response task,
+an empty `errorParam` object, the observed string flags `backorderType: "0"` and `inventoryFlag: "0"`, and a
+strict JSON boolean `isAvailable`. The flags are checked against the observed response shape because their semantics
+are unverified; they are not interpreted as stock levels. On validated responses the sole availability signal is
+`isAvailable`: true is `IN_STOCK`, false is `OUT_OF_STOCK`. Other responses are `UNKNOWN`. No raw response or
+client ID is printed. Redirects, HTTP errors (including access blocks and 429), malformed or unexpected JSON,
+request failures and unconfirmed Pushover delivery stop the watcher without retries or alternate endpoints.
+
+The first validated positive response sends a stock alert directly, even without verified shipping location. Further
+positive responses are deduplicated until a validated false response re-arms the in-memory state. Unknown evidence
+cannot alert or re-arm it. Restarting the process forgets episode state; a still-positive first response can therefore
+alert again. A notification reports the endpoint signal, **not** a verified delivery or checkout opportunity. It links
+to the pinned official listing for manual verification and ordering. The existing location-verified purchase policy is
+unchanged for other integrations.
+
+The project owner observed unchanged request parameters and results across sampled California and New York ZIPs.
+The hypothesis that `warehouseNo=847` identifies an online inventory pool is unverified. The sample evidence does
+not demonstrate national inventory, ZIP-specific availability, guarantee of delivery, or availability of the bundle to
+any particular account. The client ID's scope, lifetime, endpoint schema and the relationship between the reported
+boolean and actual orderability must be verified before making this the deployment default. Tests use synthetic JSON
+and HTTPX MockTransport, not live traffic.
+
 ## Costco rendered-browser fallback (experimental)
 
 The follow-up live HTTPX diagnostic identified the item and purchase section but found **none** of the delivery-specific controls, tile status, or banner. No default delivery ZIP was visible; do not assume the request targets Southern California or any other location. The user verified that Costco's normal ZIP-selection UI works signed out. A rendered public page is therefore our next experiment, rather than guessing location cookies or undocumented endpoints.

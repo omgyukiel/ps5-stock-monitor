@@ -10,9 +10,11 @@ import httpx
 
 from .adapters.costco import CostcoAdapter, CostcoProbeResult
 from .adapters.costco_browser import CostcoBrowserAdapter, ZipSelection, ready
+from .adapters.costco_inventory import CostcoInventoryAdapter
 from .adapters.playstation import PlayStationAdapter, ProbeStatus
-from .config import ConfigError, load_config, load_pushover_credentials
+from .config import ConfigError, load_config, load_costco_inventory_client_id, load_pushover_credentials
 from .costco_watch import CostcoRegionMonitor, watch_costco, watch_costco_regions
+from .costco_inventory_watch import watch_costco_inventory
 from .models import Vendor
 from .notifications import DeliveryStatus, PushoverClient, PushoverMessage
 from .playstation_watch import watch_playstation
@@ -73,6 +75,19 @@ def build_parser() -> argparse.ArgumentParser:
     add_interval_argument(costco_watch, Vendor.COSTCO)
     costco_watch.add_argument("--env-file", type=Path, default=Path(".env"))
     costco_watch.add_argument("--high-priority", action="store_true")
+    for command, help_text in (
+        ("probe-costco-inventory", "Check the experimental JSON inventory signal once; no alerts"),
+        ("watch-costco-inventory", "Watch the experimental JSON inventory signal and send stock alerts"),
+    ):
+        inventory = sub.add_parser(command, help=help_text)
+        inventory.add_argument("--confirm-permitted-access", action="store_true",
+                               help="Confirm Costco permits automated access to this source and your usage")
+        inventory.add_argument("--env-file", type=Path, default=Path(".env"))
+        if command.startswith("watch"):
+            add_interval_argument(inventory, Vendor.COSTCO)
+            inventory.add_argument("--config", type=Path, default=None,
+                                   help="Optional existing YAML for the polling interval")
+            inventory.add_argument("--high-priority", action="store_true")
     for command, help_text in (
         ("probe-costco-browser", "Render a signed-out Costco page and check one selected delivery region"),
         ("watch-costco-browser", "Watch one user-selected Costco delivery region in a dedicated browser"),
@@ -223,6 +238,57 @@ async def run_costco(args: argparse.Namespace, *, watch: bool) -> int:
         print("Stopped after one attempt; no retry or alternate endpoint.")
         return 1
     return 0
+
+
+async def run_costco_inventory(args: argparse.Namespace, *, watch: bool) -> int:
+    if not args.confirm_permitted_access:
+        print("This experimental source requires established permission for automated access. "
+              "Use --confirm-permitted-access only after obtaining it.")
+        return 2
+    try:
+        client_id = load_costco_inventory_client_id(args.env_file)
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}")
+        return 2
+    if watch:
+        if not valid_interval_override(Vendor.COSTCO, args.interval):
+            return 2
+        try:
+            config_path = args.config or Path("config/monitor.local.yaml")
+            if args.config is not None or config_path.exists():
+                interval = load_config(config_path).poll_interval(Vendor.COSTCO, args.interval)
+            else:
+                interval = args.interval if args.interval is not None else DEFAULT_INTERVAL_SECONDS
+            credentials = load_pushover_credentials(args.env_file)
+        except ConfigError as exc:
+            print(f"Configuration error: {exc}")
+            return 2
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+
+    async with httpx.AsyncClient(follow_redirects=False) as retailer_http:
+        adapter = CostcoInventoryAdapter(retailer_http, client_id)
+        if watch:
+            print("Experimental Costco inventory stock alerts. Delivery eligibility is unverified. "
+                  f"Interval: {interval}s after completion. Press Ctrl+C to stop.", flush=True)
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False,
+            ) as push_http:
+                return await watch_costco_inventory(
+                    adapter, PushoverClient(push_http, credentials),
+                    interval_seconds=interval, high_priority=args.high_priority,
+                )
+        result = await adapter.probe()
+
+    print("Costco experimental inventory diagnostic (no notification).")
+    print(f"Request result: {result.status.value}")
+    print(f"Availability: {result.availability.value}")
+    if result.http_status is not None:
+        print(f"HTTP status: {result.http_status}")
+    if result.reason is not None:
+        print(f"Validation: {result.reason.value}")
+    print("No ZIP or delivery eligibility verified. No retries or alternate endpoints.")
+    return int(result.status is not ProbeStatus.PARSED)
 
 
 def print_costco_diagnostic(result: CostcoProbeResult, *, browser: bool = False) -> None:
@@ -404,6 +470,12 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(run_costco(args, watch=args.command == "watch-costco"))
         except KeyboardInterrupt:
             print("Watcher stopped.")
+            return 0
+    if args.command in {"probe-costco-inventory", "watch-costco-inventory"}:
+        try:
+            return asyncio.run(run_costco_inventory(args, watch=args.command == "watch-costco-inventory"))
+        except KeyboardInterrupt:
+            print("Inventory watcher stopped.")
             return 0
     if args.command in {"probe-costco-browser", "watch-costco-browser"}:
         try:

@@ -131,3 +131,14 @@ def load_pushover_credentials(env_file: Path) -> PushoverCredentials:
         raise ConfigError(
             "Missing or invalid Pushover credentials. Set PUSHOVER_APP_TOKEN and PUSHOVER_USER_KEY locally."
         ) from None
+
+
+def load_costco_inventory_client_id(env_file: Path) -> str:
+    try:
+        values = dotenv_values(env_file, interpolate=False) if env_file.is_file() else {}
+        client_id = os.environ.get("COSTCO_INVENTORY_CLIENT_ID", values.get("COSTCO_INVENTORY_CLIENT_ID") or "").strip()
+        if client_id:
+            return client_id
+    except (OSError, UnicodeError):
+        pass
+    raise ConfigError("Missing COSTCO_INVENTORY_CLIENT_ID. Set it in the local .env file or environment.")
