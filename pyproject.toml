@@ -15,6 +15,9 @@ dependencies = [
     "pydantic==2.13.4",
 ]
 
+[project.optional-dependencies]
+browser = ["playwright==1.62.0"]
+
 [project.scripts]
 stock-monitor = "stock_monitor.cli:entrypoint"
 

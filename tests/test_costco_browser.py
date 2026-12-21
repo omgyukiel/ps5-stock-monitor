@@ -1,0 +1,118 @@
+"""Browser adapter tests use fake rendered pages; no browser install or network required."""
+
+import contextlib
+import io
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from stock_monitor.adapters.costco_browser import CostcoBrowserAdapter, is_listing_url, ready
+from stock_monitor.adapters.costco import LISTING, DeliveryClue, LocationMatch, ProbeStatus
+from stock_monitor.cli import main
+from test_costco import page, shipping
+
+ZIP = "00001"
+
+
+class FakePage:
+    def __init__(self, html, *, status=200, url=LISTING.url, title="Costco"):
+        self.url = url
+        self.goto = AsyncMock(return_value=SimpleNamespace(status=status))
+        self.reload = AsyncMock(return_value=SimpleNamespace(status=status))
+        self.content = AsyncMock(return_value=html)
+        self.title = AsyncMock(return_value=title)
+
+
+class BrowserAdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_setup_uses_one_navigation_and_primes_first_watch_check(self):
+        rendered = page(shipping("Out of Stock", "00001-1234"))
+        fake = FakePage(rendered)
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        self.assertIsNone(await adapter.open())
+        result = await adapter.wait_for_delivery(attempts=1)
+        self.assertTrue(ready(result))
+        self.assertEqual(result.location_match, LocationMatch.CONFIGURED)
+        self.assertEqual(result.delivery_clue, DeliveryClue.UNAVAILABLE)
+        adapter.prime(result)
+        self.assertEqual(await adapter.probe(), result)
+        fake.goto.assert_awaited_once_with(
+            LISTING.url, wait_until="domcontentloaded", timeout=30_000
+        )
+        fake.reload.assert_not_awaited()
+
+    async def test_selecting_other_region_or_loading_does_not_establish_readiness(self):
+        fake = FakePage(page(shipping(zip_code="00002")))
+        fake.content.side_effect = [page(), page(shipping(zip_code="00002")), page(shipping())]
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        await adapter.open()
+        with patch("stock_monitor.adapters.costco_browser.asyncio.sleep", new_callable=AsyncMock):
+            result = await adapter.wait_for_delivery(attempts=3)
+        self.assertTrue(ready(result))
+        self.assertEqual(fake.content.await_count, 3)
+        fake.goto.assert_awaited_once()
+        fake.reload.assert_not_awaited()
+
+    async def test_reevaluate_selected_location_on_reload(self):
+        fake = FakePage(page(shipping(zip_code="00002")))
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        with patch("stock_monitor.adapters.costco_browser.asyncio.sleep", new_callable=AsyncMock):
+            result = await adapter.probe()
+        self.assertEqual(result.location_match, LocationMatch.OTHER)
+        self.assertFalse(ready(result))
+        fake.reload.assert_awaited_once()
+        with self.assertRaises(ValueError):
+            adapter.prime(result)
+
+    async def test_block_and_redirect_stop_without_challenge_solving(self):
+        for fake, expected in (
+            (FakePage("blocked", status=403), ProbeStatus.HTTP_ERROR),
+            (FakePage("", url="https://www.costco.com/Logon"), ProbeStatus.UNRECOGNIZED_PRODUCT),
+        ):
+            adapter = CostcoBrowserAdapter(fake, ZIP)
+            failure = await adapter.open()
+            self.assertEqual(failure.status, expected)
+            fake.goto.assert_awaited_once()
+            fake.content.assert_not_awaited()
+            fake.reload.assert_not_awaited()
+
+    async def test_challenge_title_with_http_200_is_failure(self):
+        fake = FakePage(page(shipping()), title="Access Denied")
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        await adapter.open()
+        result = await adapter.wait_for_delivery(attempts=5)
+        self.assertEqual(result.status, ProbeStatus.HTTP_ERROR)
+        fake.content.assert_not_awaited()
+
+    async def test_scope_redirects_only_accept_same_pinned_product(self):
+        self.assertTrue(is_listing_url(LISTING.url))
+        self.assertTrue(is_listing_url("https://www.costco.com/p/-/1792105"))
+        for url in (
+            "https://www.costco.com/p/-/1792106",
+            "https://costco.com.example.test/p/-/1792105",
+            "https://www.costco.com/Logon?item=1792105",
+        ):
+            self.assertFalse(is_listing_url(url))
+
+    async def test_browser_transport_error_stops_without_leaking_exception_text(self):
+        fake = FakePage("")
+        fake.goto.side_effect = RuntimeError("private marker")
+        result = await CostcoBrowserAdapter(fake, ZIP).open()
+        self.assertEqual(result.status, ProbeStatus.REQUEST_FAILED)
+        self.assertNotIn("private marker", repr(result))
+
+
+class BrowserCliTests(unittest.TestCase):
+    def test_requires_acknowledgment_and_minimum_interval(self):
+        for args in (
+            ["probe-costco-browser"],
+            ["watch-costco-browser"],
+            ["watch-costco-browser", "--acknowledge-site-terms", "--interval", "2"],
+        ):
+            with patch("stock_monitor.cli.load_config") as config:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(args), 2)
+                config.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

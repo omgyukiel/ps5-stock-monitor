@@ -101,6 +101,35 @@ uv run --locked stock-monitor watch-costco --acknowledge-site-terms
 
 Uses the existing Pushover credentials and private local YAML. The same foreground loop and deduplication rules apply to both retailers. Run each watcher in a separate terminal. One request per check, default/minimum interval 60 seconds after completion; `--interval 120` reduces traffic. An explicit negative delivery indicator re-arms an alert; a missing delivery section alone does not. If Costco returns 403, 429, redirects, or another unexpected HTTP response, stop rather than trying alternate identities or endpoints. No verified shipping alerts or warehouse pickup alerts are produced.
 
+## Costco rendered-browser fallback (experimental)
+
+The follow-up live HTTPX diagnostic identified the item and purchase section but found **none** of the delivery-specific controls, tile status, or banner. No default delivery ZIP was visible; do not assume the request targets Southern California or any other location. The user verified that Costco's normal ZIP-selection UI works signed out. A rendered public page is therefore our next experiment, rather than guessing location cookies or undocumented endpoints.
+
+Install the optional, locked Playwright dependency and its Chromium browser on the machine running the monitor:
+
+```sh
+uv sync --locked --extra browser
+uv run --locked --extra browser playwright install chromium
+```
+
+Then launch a visible, fresh browser and manually choose the first ZIP in the private local configuration:
+
+```sh
+uv run --locked --extra browser stock-monitor probe-costco-browser --acknowledge-site-terms --region 1
+```
+
+Select the delivery ZIP using Costco's normal public UI; stay signed out. The program waits up to two minutes on the local rendered DOM for the requested region and explicit standard-delivery availability/unavailability. It prints a diagnostic without printing ZIP values, then closes its dedicated browser. If the page is blocked, redirects away from the item, or never establishes matching delivery context, it stops. Do not solve anti-bot challenges or sign in within this experimental context.
+
+After a successful probe, the foreground watcher is:
+
+```sh
+uv run --locked --extra browser stock-monitor watch-costco-browser --acknowledge-site-terms --region 1
+```
+
+Select the same region once when the new browser opens. The watcher reuses that anonymous context and reloads the pinned product page after each interval (default/minimum 60 seconds after completion). The first successful setup snapshot is reused rather than immediately reloading. Normal browser navigation generates subresource requests, unlike a single HTTPX GET. Each later check waits up to about 15 seconds for delivery rendering, and stops on failed navigation, lost region or unresolved status. The existing page parser and Pushover advisory loop are reused; no guaranteed delivery or checkout automation. Region indices are one-based and only one region is monitored per process for this prototype. A browser navigation can display location to Costco as part of normal site interaction, unlike the anonymous HTTPX diagnostic. Browser state is not persisted, and no user's saved login profile, account cookie export or credentials are used. Site terms and opt-in requirements remain unchanged.
+
+The browser adapter is covered by synthetic page and navigation tests. The Playwright package was successfully installed, but a real browser binary was unavailable in the development environment, so live rendering and Costco's reaction to an automated browser must be verified on the user's machine. An access block is a stop condition, not a reason to evade it.
+
 ## Best Buy API feasibility probe (optional)
 
 This is a one-shot diagnostic, not a stock monitor or Pushover integration. Skip this section unless you have a legitimately issued Best Buy developer key.

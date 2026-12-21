@@ -1,17 +1,19 @@
 """Costco controller-bundle delivery advisories (not verified ZIP-specific stock)."""
 
 from .adapters.costco import LISTING, CostcoAdapter, LocationMatch
+from .adapters.costco_browser import CostcoBrowserAdapter, ready
 from .listing_watch import MIN_INTERVAL_SECONDS, watch_listing
 from .notifications import PushoverClient, PushoverMessage
 
 
 async def watch_costco(
-    adapter: CostcoAdapter,
+    adapter: CostcoAdapter | CostcoBrowserAdapter,
     notifier: PushoverClient,
     *,
     interval_seconds: int = MIN_INTERVAL_SECONDS,
     high_priority: bool = False,
     checks: int | None = None,
+    require_selected_region: bool = False,
 ) -> int:
     def create_message(result):
         context = (
@@ -29,7 +31,7 @@ async def watch_costco(
 
     return await watch_listing(
         adapter.probe, notifier, retailer="Costco",
-        usable=lambda result: result.product_section_matched,
+        usable=(ready if require_selected_region else lambda result: result.product_section_matched),
         details=lambda result: f"delivery clue: {result.delivery_clue.value}, "
                                f"location match: {result.location_match.value}",
         message=create_message,
