@@ -58,7 +58,7 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"status": 1})
         async with (httpx.AsyncClient(transport=httpx.MockTransport(retailer)) as http,
                     httpx.AsyncClient(transport=httpx.MockTransport(push)) as push_http):
-            with (patch("stock_monitor.target_inventory_watch.asyncio.sleep", new_callable=AsyncMock) as sleep,
+            with (patch("stock_monitor.listing_watch.asyncio.sleep", new_callable=AsyncMock) as sleep,
                   contextlib.redirect_stdout(io.StringIO())):
                 code = await watch_target_inventory(TargetInventoryAdapter(http, "key", "visitor"),
                     PushoverClient(push_http, PushoverCredentials(app_token="test", user_key="test")),
@@ -80,7 +80,7 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
                 calls.append(request)
                 return response
             async with httpx.AsyncClient(transport=httpx.MockTransport(retailer)) as http:
-                with (patch("stock_monitor.target_inventory_watch.asyncio.sleep", new_callable=AsyncMock) as sleep,
+                with (patch("stock_monitor.listing_watch.asyncio.sleep", new_callable=AsyncMock) as sleep,
                       contextlib.redirect_stdout(io.StringIO())):
                     notifier = AsyncMock()
                     code = await watch_target_inventory(TargetInventoryAdapter(http, "key", "visitor"),
