@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PS5 Stock Monitor</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0c111b; --panel: #151d2a; --line: #293445;
+      --text: #edf2f9; --muted: #9baabd; --green: #79dfae; --amber: #ffce76; --red: #ffa1a1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { width: min(1120px, calc(100% - 48px)); margin: 0 auto; padding: 46px 0 32px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
+    h1 { font-size: clamp(25px, 4vw, 34px); letter-spacing: -.045em; line-height: 1.15; margin: 0 0 7px; }
+    h2 { font-size: 19px; line-height: 1.3; letter-spacing: -.025em; margin: 0; }
+    p { margin: 0; }
+    .muted { color: var(--muted); }
+    .connection { color: var(--muted); display: flex; gap: 9px; align-items: center; white-space: nowrap;
+      font-size: 12px; letter-spacing: .01em; }
+    .connection::before, .lifecycle::before { content: ""; width: 8px; height: 8px; flex: 0 0 8px;
+      background: currentColor; border-radius: 50%; }
+    .connection.live, .lifecycle.running { color: var(--green); }
+    .connection.offline, .lifecycle.failed { color: var(--red); }
+    .summary { display: grid; grid-template-columns: repeat(3, 1fr); margin-bottom: 25px;
+      border: 1px solid var(--line); border-radius: 13px; background: var(--panel); overflow: hidden; }
+    .metric { padding: 19px 24px; }
+    .metric + .metric { border-left: 1px solid var(--line); }
+    .label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .number { display: block; font-size: 29px; font-weight: 650; letter-spacing: -.045em;
+      font-variant-numeric: tabular-nums; margin-top: 3px; }
+    .grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; align-items: stretch; }
+    .card { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line);
+      border-radius: 13px; overflow: hidden; min-width: 0; }
+    .card-head { padding: 19px 21px 16px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .meta { color: var(--muted); font-size: 12px; margin-top: 5px; }
+    .lifecycle { display: flex; align-items: center; gap: 7px; color: var(--muted);
+      font-size: 12px; white-space: nowrap; padding-top: 3px; }
+    .lifecycle::before { width: 6px; height: 6px; flex-basis: 6px; }
+    .card-body { flex: 1; padding: 0 21px; }
+    .region { border-top: 1px solid var(--line); padding: 15px 0; }
+    .row-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 7px 12px; }
+    .region-name { font-weight: 600; font-size: 13px; }
+    .signal { font-size: 12px; border-radius: 6px; padding: 4px 9px; font-weight: 650; white-space: nowrap;
+      color: #becbda; background: #293545; border: 1px solid #3a485b; }
+    .signal.reported_stock { color: var(--green); background: #18382e; border-color: #2d5948; }
+    .signal.advisory { color: var(--amber); background: #3b3020; border-color: #615039; }
+    .signal.unknown { color: var(--red); background: #3a292c; border-color: #624044; }
+    .signal.out_of_stock { color: #becbda; background: #293545; }
+    .detail { font-size: 13px; color: var(--text); margin: 9px 0 6px; overflow-wrap: anywhere; min-height: 20px; }
+    .row-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; font-size: 11px;
+      color: var(--muted); font-variant-numeric: tabular-nums; }
+    .card-footer { border-top: 1px solid var(--line); display: flex; align-items: center;
+      justify-content: space-between; gap: 12px; padding: 13px 21px; font-size: 12px; }
+    a { color: #a9c9ff; text-decoration: none; font-weight: 600; }
+    a:hover { text-decoration: underline; }
+    a:focus-visible { outline: 2px solid #a9c9ff; outline-offset: 4px; }
+    .stopped .region { opacity: .72; }
+    .stale .signal { opacity: .62; }
+    .notice { border-radius: 8px; padding: 11px 15px; background: #3b3020; color: var(--amber);
+      border: 1px solid #615039; margin-bottom: 16px; }
+    .notice[hidden] { display: none; }
+    footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px;
+      color: var(--muted); font-size: 12px; margin-top: 20px; }
+    @media (max-width: 720px) {
+      main { width: calc(100% - 28px); padding: 24px 0; }
+      header { flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+      .grid { grid-template-columns: 1fr; gap: 12px; }
+      .metric { padding: 14px 12px; }
+      .label { font-size: 11px; }
+      .number { font-size: 25px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>PS5 Stock Monitor</h1>
+      <p class="muted">Disc console · Live retailer checks</p>
+    </div>
+    <div class="connection" id="connection" role="status">Connecting…</div>
+  </header>
+  <section class="summary" aria-label="Session summary">
+    <div class="metric"><div class="label">Active retailers</div><span class="number" id="active">—</span></div>
+    <div class="metric"><div class="label">Recorded checks</div><span class="number" id="checks">—</span></div>
+    <div class="metric"><div class="label">Pushover accepted</div><span class="number" id="alerts">—</span></div>
+  </section>
+  <div class="notice" id="notice" role="status" hidden></div>
+  <section class="grid" id="retailers" aria-label="Retailer status"></section>
+  <footer>
+    <span>Stock signals are not checkout guarantees. Verify availability and price.</span>
+    <span id="updated">Waiting for monitor</span>
+  </footer>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const make = (tag, cls, text) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  };
+  const labels = {
+    pending: 'Waiting for check', out_of_stock: 'Out of stock',
+    reported_stock: 'Reported in stock', advisory: 'Possible restock', unknown: 'Unknown'
+  };
+  const lifecycle = {
+    starting: 'Starting', running: 'Monitoring', failed: 'Stopped · failed',
+    stopped: 'Stopped', cancelled: 'Cancelled'
+  };
+  let previous = '';
+  const time = value => new Date(value).toLocaleTimeString([], {
+    hour: '2-digit', minute: '2-digit', second: '2-digit'
+  });
+
+  function regionRow(region, inactive) {
+    const row = make('div', 'region');
+    const head = make('div', 'row-head');
+    head.append(make('span', 'region-name', region.zip ? 'ZIP ' + region.zip : 'Online inventory'));
+    head.append(make('span', 'signal ' + region.signal, labels[region.signal] || 'Unknown'));
+    row.append(head, make('p', 'detail', region.detail || 'No inventory response yet.'));
+    const foot = make('div', 'row-foot');
+    const status = inactive ? 'Last check' : region.checking ? 'Checking now' : 'Last check';
+    foot.append(make('span', '', status + (region.checked_at ? ' · ' + time(region.checked_at) : '')));
+    foot.append(make('span', '', [
+      region.http_status ? 'HTTP ' + region.http_status : null,
+      region.checks + (region.checks === 1 ? ' check' : ' checks'),
+      region.alerts ? region.alerts + (region.alerts === 1 ? ' alert' : ' alerts') : null
+    ].filter(Boolean).join(' · ')));
+    row.append(foot);
+    return row;
+  }
+
+  function card(vendor) {
+    const inactive = !['running', 'starting'].includes(vendor.state);
+    const wrapper = make('article', 'card' + (inactive ? ' stopped' : ''));
+    const header = make('div', 'card-head');
+    const title = make('div');
+    title.append(make('h2', '', vendor.name),
+      make('p', 'meta', vendor.transport + ' · ' + vendor.cadence));
+    header.append(title, make('div', 'lifecycle ' + vendor.state, lifecycle[vendor.state] || vendor.state));
+    const rows = make('div', 'card-body');
+    vendor.regions.forEach(region => rows.append(regionRow(region, inactive)));
+    const footer = make('div', 'card-footer');
+    footer.append(make('span', 'muted', inactive ? 'Historical signals · not monitoring' :
+      vendor.regions.length > 1 ? vendor.regions.length + ' configured regions' : 'Last observed signal'));
+    const link = make('a', '', 'View listing ↗');
+    link.href = vendor.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    footer.append(link);
+    wrapper.append(header, rows, footer);
+    return wrapper;
+  }
+
+  function render(snapshot) {
+    const regions = snapshot.vendors.flatMap(vendor => vendor.regions);
+    const active = snapshot.vendors.filter(vendor => vendor.state === 'running').length;
+    byId('active').textContent = active + '/' + snapshot.vendors.length;
+    byId('checks').textContent = regions.reduce((sum, row) => sum + row.checks, 0);
+    byId('alerts').textContent = regions.reduce((sum, row) => sum + row.alerts, 0);
+    const serialized = JSON.stringify(snapshot);
+    if (serialized !== previous) {
+      const order = ['costco', 'playstation', 'target', 'bestbuy'];
+      const vendors = [...snapshot.vendors].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      byId('retailers').replaceChildren(...vendors.map(card));
+      previous = serialized;
+    }
+    const failed = snapshot.vendors.filter(vendor => vendor.state === 'failed');
+    const warning = snapshot.notification_failed ? 'Pushover delivery failed. Monitoring has stopped.' :
+      failed.length ? failed.map(vendor => vendor.name).join(', ') + ' stopped. Check the terminal before restarting.' : '';
+    byId('notice').hidden = !warning;
+    byId('notice').textContent = warning;
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch('/api/status', {cache: 'no-store', signal: AbortSignal.timeout(4000)});
+      if (!response.ok) throw new Error('Status unavailable');
+      render(await response.json());
+      byId('connection').className = 'connection live';
+      byId('connection').textContent = 'Local monitor connected';
+      byId('retailers').classList.remove('stale');
+      byId('updated').textContent = 'Updated ' + time(Date.now());
+    } catch {
+      byId('connection').className = 'connection offline';
+      byId('connection').textContent = 'Monitor disconnected';
+      byId('retailers').classList.add('stale');
+      byId('notice').hidden = false;
+      byId('notice').textContent = 'Cannot reach the local monitor. Displayed results are stale; check the terminal.';
+    } finally {
+      setTimeout(refresh, 1500);
+    }
+  }
+  refresh();
+</script>
+</body>
+</html>

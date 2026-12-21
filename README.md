@@ -48,10 +48,10 @@ The first command validates YAML offline; the second sends a labeled Pushover te
 ### 3. Start monitoring
 
 ```bash
-uv run --locked --extra browser stock-monitor watch
+uv run --locked --extra browser stock-monitor watch --dashboard
 ```
 
-All enabled retailers run independently. Press Ctrl+C to stop. To monitor only Costco, for example:
+All enabled retailers run independently. The dashboard opens at `http://127.0.0.1:8765/` and shows live signals, regional checks, source failures and accepted alerts from the same monitor. It is read-only, local-only, and needs no additional dependencies. Omit `--dashboard` for terminal-only monitoring. Press Ctrl+C to stop both the monitor and dashboard. To monitor only Costco, for example:
 
 ```bash
 uv run --locked stock-monitor watch --vendor costco

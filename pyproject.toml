@@ -23,3 +23,6 @@ stock-monitor = "stock_monitor.cli:entrypoint"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+stock_monitor = ["dashboard.html"]

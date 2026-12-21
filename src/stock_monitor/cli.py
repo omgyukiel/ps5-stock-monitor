@@ -57,6 +57,7 @@ def build_parser():
         if action == "watch":
             cadence.add_argument("--interval-range", type=int, nargs=2, metavar=("MIN", "MAX"))
             command.add_argument("--high-priority", action="store_true")
+            command.add_argument("--dashboard", action="store_true", help="Open a read-only local monitoring dashboard")
         else:
             command.add_argument("--hold-open", action="store_true", help="Best Buy diagnostic only")
             command.add_argument("--page-only", action="store_true", help="Best Buy page-wide diagnostic only")
@@ -109,8 +110,15 @@ def main(argv=None):
             page_only=getattr(args, "page_only", False))
         if watch:
             credentials = load_pushover_credentials(args.env_file)
-            return asyncio.run(run_watch(plans, credentials,
-                high_priority=args.high_priority or config.notifications.high_priority))
+            high_priority = args.high_priority or config.notifications.high_priority
+            if args.dashboard:
+                from .dashboard import serve_dashboard
+                from .monitor_status import MonitorStatus
+
+                monitor = MonitorStatus(plans)
+                with serve_dashboard(monitor):
+                    return asyncio.run(run_watch(plans, credentials, high_priority=high_priority, monitor=monitor))
+            return asyncio.run(run_watch(plans, credentials, high_priority=high_priority))
         return asyncio.run(run_source(plans[0], hold_open=hold_open))
     except ConfigError as exc:
         print(f"Configuration error: {exc}")

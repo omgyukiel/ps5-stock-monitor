@@ -21,6 +21,8 @@ CLI → preflight (all selected sources) → independent vendor tasks
 - `adapters/`: retailer-specific identity and response validation. Shared bounded JSON retrieval rejects redirects, non-success status codes, oversized payloads, duplicate JSON keys and invalid data. Best Buy's page validation requires the correct product, selected store, first-party seller and consistent marker snapshots before a possible-restock signal. The locator declines device-location requests and requires refreshed, stable displayed store identities and distances, not only a changed ZIP heading, before selecting the first result.
 - `listing_watch.py`: repeated checks, serial scheduling and a separate episode per region; Costco/PlayStation use one unregionalized episode; Target uses round-robin.
 - `bestbuy_browser_watch.py`: concurrent regional cycles. A failure cancels outstanding checks and aborts the cycle before any stock notifications.
+- `monitor_status.py`: optional in-memory projection of validated observations, per-region check and alert counts, and vendor lifecycle. It never controls polling or notifications.
+- `dashboard.py`: optional loopback-only HTTP server exposing that projection to a packaged HTML page; browser refreshes read snapshots, never poll retailers. Only explicitly selected monitoring data enters the snapshot; credentials and raw payloads are excluded.
 - `notifications.py`: message formatting, provider response validation and explicit test labeling.
 - `signals.py` / `models.py`: parsing status and inventory evidence, separate from delivery eligibility. `policy.py` pins listing identities.
 
