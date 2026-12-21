@@ -1,11 +1,13 @@
 """Render Costco's public listing in a fresh, user-configured browser context.
 
 No login, private endpoints, transferred cookies, stealth settings or challenge
-solving. The shopper selects a delivery ZIP normally in the visible browser.
+solving. Delivery ZIP selection uses only the normal visible public form.
 """
 
 import asyncio
+import re
 from dataclasses import replace
+from enum import StrEnum
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -41,6 +43,13 @@ def ready(result: CostcoProbeResult) -> bool:
         and result.location_match is LocationMatch.CONFIGURED
         and result.delivery_clue in (DeliveryClue.AVAILABLE, DeliveryClue.UNAVAILABLE)
     )
+
+
+class ZipSelection(StrEnum):
+    ALREADY_MATCHED = "already_matched"
+    SUBMITTED = "submitted"
+    MANUAL_REQUIRED = "manual_required"
+    STOPPED = "stopped"
 
 
 class CostcoBrowserAdapter:
@@ -99,6 +108,74 @@ class CostcoBrowserAdapter:
             return replace(parse_listing(html, (self._zip_code,)), http_status=self._http_status)
         except Exception:
             return self._failure(ProbeStatus.REQUEST_FAILED)
+
+    async def select_zip(self, *, attempts: int = 10) -> ZipSelection:
+        """Try the user-verified public ZIP form once, otherwise hand off.
+
+        Use exact accessible text or the visible ZIP link/control. Ambiguous
+        selectors never cause an arbitrary click. Do not submit twice.
+        """
+        if attempts < 1:
+            raise ValueError("At least one snapshot is required")
+        try:
+            for attempt in range(attempts):
+                result = await self._snapshot()
+                if ready(result):
+                    return ZipSelection.ALREADY_MATCHED
+                if (
+                    result.status not in (ProbeStatus.PARSED, ProbeStatus.UNRECOGNIZED_PRODUCT)
+                    or not is_listing_url(self._page.url)
+                ):
+                    return ZipSelection.STOPPED
+                if result.status is ProbeStatus.PARSED and result.product_section_matched:
+                    opener = self._page.get_by_role(
+                        "button", name="Change ZIP Code", exact=True,
+                    ).filter(visible=True)
+                    count = await opener.count()
+                    if count > 1:
+                        return ZipSelection.MANUAL_REQUIRED
+                    if count == 0:
+                        # A page with available inventory may not have the
+                        # separate change button. The visible delivery ZIP is
+                        # also a public opener, but only use it if unique.
+                        zip_name = re.compile(r"^[0-9]{5}(?:-[0-9]{4})?$")
+                        opener = self._page.get_by_role("link", name=zip_name).or_(
+                            self._page.get_by_role("button", name=zip_name)
+                        ).filter(visible=True)
+                        count = await opener.count()
+                        if count > 1:
+                            return ZipSelection.MANUAL_REQUIRED
+                    if count == 1:
+                        await opener.click(timeout=5_000)
+                        break
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(1)
+            else:
+                return ZipSelection.MANUAL_REQUIRED
+
+            field = self._page.get_by_placeholder("ZIP Code", exact=True).filter(visible=True)
+            submit = self._page.get_by_role(
+                "button", name="Change Delivery Location", exact=True
+            ).filter(visible=True)
+            await field.wait_for(state="visible", timeout=5_000)
+            await submit.wait_for(state="visible", timeout=5_000)
+            if await field.count() != 1 or await submit.count() != 1:
+                return ZipSelection.MANUAL_REQUIRED
+            status = await self._snapshot()
+            if status.status is not ProbeStatus.PARSED or not is_listing_url(self._page.url):
+                return ZipSelection.STOPPED
+            await field.fill(self._zip_code, timeout=5_000)
+            await submit.click(timeout=5_000)
+            return ZipSelection.SUBMITTED
+        except Exception:
+            # No error details (the field can contain a private ZIP). Do not
+            # attempt to submit again; let the user inspect the normal form.
+            status = await self._snapshot()
+            if status.status not in (ProbeStatus.PARSED, ProbeStatus.UNRECOGNIZED_PRODUCT):
+                return ZipSelection.STOPPED
+            if not is_listing_url(self._page.url):
+                return ZipSelection.STOPPED
+            return ZipSelection.MANUAL_REQUIRED
 
     async def wait_for_delivery(self, *, attempts: int = 120) -> CostcoProbeResult:
         """Wait on the live DOM only, with no new navigation during setup.

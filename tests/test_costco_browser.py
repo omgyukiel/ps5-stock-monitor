@@ -4,9 +4,9 @@ import contextlib
 import io
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from stock_monitor.adapters.costco_browser import CostcoBrowserAdapter, is_listing_url, ready
+from stock_monitor.adapters.costco_browser import CostcoBrowserAdapter, ZipSelection, is_listing_url, ready
 from stock_monitor.adapters.costco import LISTING, DeliveryClue, LocationMatch, ProbeStatus
 from stock_monitor.cli import main
 from test_costco import page, shipping
@@ -101,12 +101,83 @@ class BrowserAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private marker", repr(result))
 
 
+class FakeLocator:
+    def __init__(self, count=1):
+        self._count = count
+        self.count = AsyncMock(return_value=count)
+        self.click = AsyncMock()
+        self.fill = AsyncMock()
+        self.wait_for = AsyncMock()
+
+    def filter(self, **kwargs):
+        return self
+
+    def or_(self, other):
+        return FakeLocator(self._count + other._count)
+
+
+class ZipSelectionTests(unittest.IsolatedAsyncioTestCase):
+    def setup_page(self, *, opener_count=1, current="00002", blocked=False):
+        fake = FakePage(page(shipping("Out of Stock", current)),
+                        title="Access Denied" if blocked else "Costco")
+        opener, field, submit = FakeLocator(opener_count), FakeLocator(), FakeLocator()
+        fake.get_by_role = MagicMock(side_effect=lambda role, name, **kwargs: (
+            opener if name == "Change ZIP Code" else submit if name == "Change Delivery Location"
+            else FakeLocator(0)
+        ))
+        fake.get_by_placeholder = MagicMock(return_value=field)
+        return fake, opener, field, submit
+
+    async def test_public_zip_form_clicked_filled_and_submitted_once(self):
+        fake, opener, field, submit = self.setup_page()
+        result = await CostcoBrowserAdapter(fake, ZIP).select_zip(attempts=1)
+        self.assertEqual(result, ZipSelection.SUBMITTED)
+        opener.click.assert_awaited_once()
+        fake.get_by_placeholder.assert_called_once_with("ZIP Code", exact=True)
+        field.fill.assert_awaited_once_with(ZIP, timeout=5_000)
+        submit.click.assert_awaited_once()
+        fake.goto.assert_not_awaited()
+        fake.reload.assert_not_awaited()
+
+    async def test_ambiguous_control_falls_back_without_clicking(self):
+        fake, opener, field, submit = self.setup_page(opener_count=2)
+        result = await CostcoBrowserAdapter(fake, ZIP).select_zip(attempts=1)
+        self.assertEqual(result, ZipSelection.MANUAL_REQUIRED)
+        opener.click.assert_not_awaited()
+        field.fill.assert_not_awaited()
+        submit.click.assert_not_awaited()
+
+    async def test_already_selected_region_does_not_touch_form(self):
+        fake, opener, field, submit = self.setup_page(current=ZIP)
+        result = await CostcoBrowserAdapter(fake, ZIP).select_zip(attempts=1)
+        self.assertEqual(result, ZipSelection.ALREADY_MATCHED)
+        opener.click.assert_not_awaited()
+        field.fill.assert_not_awaited()
+        submit.click.assert_not_awaited()
+
+    async def test_access_challenge_stops_before_any_form_action(self):
+        fake, opener, field, submit = self.setup_page(blocked=True)
+        result = await CostcoBrowserAdapter(fake, ZIP).select_zip(attempts=1)
+        self.assertEqual(result, ZipSelection.STOPPED)
+        fake.get_by_role.assert_not_called()
+        opener.click.assert_not_awaited()
+        submit.click.assert_not_awaited()
+
+    async def test_failed_submit_never_retries(self):
+        fake, _, _, submit = self.setup_page()
+        submit.click.side_effect = RuntimeError("private input")
+        result = await CostcoBrowserAdapter(fake, ZIP).select_zip(attempts=1)
+        self.assertEqual(result, ZipSelection.MANUAL_REQUIRED)
+        submit.click.assert_awaited_once()
+
+
 class BrowserCliTests(unittest.TestCase):
     def test_requires_acknowledgment_and_minimum_interval(self):
         for args in (
             ["probe-costco-browser"],
             ["watch-costco-browser"],
             ["watch-costco-browser", "--acknowledge-site-terms", "--interval", "2"],
+            ["watch-costco-browser", "--all-regions", "--auto-zip"],
         ):
             with patch("stock_monitor.cli.load_config") as config:
                 with contextlib.redirect_stdout(io.StringIO()):

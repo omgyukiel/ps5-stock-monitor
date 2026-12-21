@@ -126,9 +126,27 @@ After a successful probe, the foreground watcher is:
 uv run --locked --extra browser stock-monitor watch-costco-browser --acknowledge-site-terms --region 1
 ```
 
-Select the same region once when the new browser opens. The watcher reuses that anonymous context and reloads the pinned product page after each interval (default/minimum 60 seconds after completion). The first successful setup snapshot is reused rather than immediately reloading. Normal browser navigation generates subresource requests, unlike a single HTTPX GET. Each later check waits up to about 15 seconds for delivery rendering, and stops on failed navigation, lost region or unresolved status. The existing page parser and Pushover advisory loop are reused; no guaranteed delivery or checkout automation. Region indices are one-based and only one region is monitored per process for this prototype. A browser navigation can display location to Costco as part of normal site interaction, unlike the anonymous HTTPX diagnostic. Browser state is not persisted, and no user's saved login profile, account cookie export or credentials are used. Site terms and opt-in requirements remain unchanged.
+Select the same region once when the new browser opens. The watcher reuses that anonymous context and reloads the pinned product page after each interval (default/minimum 60 seconds after completion). The first successful setup snapshot is reused rather than immediately reloading. Normal browser navigation generates subresource requests, unlike a single HTTPX GET. Each later check waits up to about 15 seconds for delivery rendering, and stops on failed navigation, lost region or unresolved status. The existing page parser and Pushover advisory loop are reused; no guaranteed delivery or checkout automation. Region indices are one-based; the command above selects one region. See the all-region mode below. A browser navigation can display location to Costco as part of normal site interaction, unlike the anonymous HTTPX diagnostic. Browser state is not persisted, and no user's saved login profile, account cookie export or credentials are used. Site terms and opt-in requirements remain unchanged.
 
-The browser adapter is covered by synthetic page and navigation tests. The Playwright package was successfully installed, but a real browser binary was unavailable in the development environment, so live rendering and Costco's reaction to an automated browser must be verified on the user's machine. An access block is a stop condition, not a reason to evade it.
+The project owner has now validated the browser diagnostic and initial foreground watcher on Windows: HTTP 200, matched bundle and configured delivery region, and an explicit unavailable standard-delivery indicator. The parser and watcher remain synthetic-tested for positive restocks; a live positive Pushover alert has not yet been observed. An access block is a stop condition, not a reason to evade it.
+
+### Automatic ZIP selection and all-region Costco browser monitoring
+
+A normal signed-out ZIP change dialog was verified by the project owner: the public opener is “Change ZIP Code” or a displayed ZIP link, the input has the “ZIP Code” placeholder, and the submit control is “Change Delivery Location”. The optional auto-selector uses these exact visible controls once; if they are missing/ambiguous it asks the user to complete the usual form instead. It never signs in, retries the submission, or bypasses a challenge. The resulting displayed ZIP and unambiguous standard-delivery clue must independently match the intended region before watching.
+
+Test one region first:
+
+```sh
+uv run --locked --extra browser stock-monitor probe-costco-browser --acknowledge-site-terms --region 1 --auto-zip
+```
+
+After the automatic diagnostic succeeds, stop the previous Costco watcher to avoid duplicate traffic, then launch all private configured ZIP regions in one process:
+
+```sh
+uv run --locked --extra browser stock-monitor watch-costco-browser --acknowledge-site-terms --all-regions --auto-zip
+```
+
+This creates a single Chromium process with an independent non-persistent browser context per region. Startup is serial, with a minimum delay between opening contexts, and sends any initial possible-restock immediately. Subsequent reloads are serialized round-robin: default/minimum 60 seconds **between all Costco reloads**, meaning three regions each get a check about every three minutes plus rendering time. Increase `--interval` to reduce traffic. Each region has its own in-memory episode state, and alert messages use only its configuration index, not its actual ZIP. The process stops on failed navigation, lost delivery context, or a Pushover failure; other contexts aren't rotated in as a workaround for access blocks. Manual one-region mode remains available by omitting the new flags. Automatic form submission and multi-context operation still require a live test; the initial manually selected region and unavailable state have been validated.
 
 ## Best Buy API feasibility probe (optional)
 
