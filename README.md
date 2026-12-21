@@ -23,4 +23,27 @@ The [retailer feasibility research](docs/retailer-research.md) identifies Best B
 
 Copy `config/monitor.example.yaml` to `config/monitor.local.yaml` and customize it. This file is ignored by Git. Store Pushover credentials and the Best Buy developer API key in a local environment file, never in the repository. Do not commit runtime databases, logs, or raw retailer responses.
 
-Target runtime: Windows, macOS, and Linux. This repository is currently a design-stage scaffold, not a functioning monitor.
+## Best Buy API feasibility probe
+
+This is a one-shot diagnostic, not a stock monitor or Pushover integration.
+
+1. Obtain and activate an API key via the [Best Buy developer portal](https://developers.bestbuy.com/) after reviewing the API terms.
+2. Create an ignored `.env` file from `.env.example`, if it does not already exist. Set `BESTBUY_API_KEY` locally. Do not put the key in a command, chat, GitHub, or test fixture.
+3. Ensure the ignored `config/monitor.local.yaml` contains your locations, a 25-mile radius, and the current verified MSRP (USD 649.99 as of the research date).
+4. From the repository with [uv](https://docs.astral.sh/uv/) installed, run:
+
+```sh
+uv run --no-project --with-requirements scripts/requirements-probe.txt python scripts/probe_bestbuy.py
+```
+
+If using an existing Python 3.12+ virtual environment instead, install `scripts/requirements-probe.txt` with pip and run `python scripts/probe_bestbuy.py`.
+
+The probe makes up to four sequential requests, one product and up to three pickup regions. It stops on error, does not retry or persist retailer API content, and omits ZIP codes, credentials, and store IDs from the diagnostic report. `online_available` is **not** proven shipping to a specific ZIP; first-party seller and location-specific shipping remain unverified. Store counts reflect API observations within the radius, not guaranteed pickup. Keep the report local and share only the minimal diagnostic status if troubleshooting.
+
+Run offline tests:
+
+```sh
+uv run --no-project --with-requirements scripts/requirements-probe.txt python -m unittest discover -s tests -v
+```
+
+Target runtime: Windows, macOS, and Linux. No background monitoring, alerts, or automated checkout yet.
