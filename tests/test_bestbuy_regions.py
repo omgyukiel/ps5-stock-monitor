@@ -87,7 +87,11 @@ class RegionalTests(unittest.IsolatedAsyncioTestCase):
         card.wait_for = AsyncMock()
         card.count = AsyncMock(return_value=1)
         card.get_by_role.return_value.click = AsyncMock()
-        page.get_by_text.return_value.or_.return_value.first.wait_for = AsyncMock()
+        # Reproduce the former failure: the first DOM match can be a hidden
+        # toast even while a later matching header is visible.
+        confirmation_candidates = page.get_by_text.return_value.or_.return_value
+        confirmation_candidates.first.wait_for = AsyncMock(side_effect=TimeoutError("hidden DOM match"))
+        confirmation_candidates.filter.return_value.first.wait_for = AsyncMock()
         page.get_by_test_id.return_value.filter.return_value.or_.return_value.first.wait_for = AsyncMock()
         adapter = BestBuyRegionalBrowserAdapter(page, "00001", "Test Store")
         adapter._restricted = AsyncMock(return_value=False)
@@ -98,6 +102,33 @@ class RegionalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[0] for call in page.goto.await_args_list], [STORE_LOCATOR, LISTING.url, LISTING.url])
         field.press_sequentially.assert_awaited_once_with("00001", timeout=10_000)
         self.assertEqual([c.args[0] for c in field.press.await_args_list], ["ControlOrMeta+a", "Backspace", "Tab"])
+        card.get_by_role.return_value.click.assert_awaited_once()
+        confirmation_candidates.filter.assert_called_once_with(visible=True)
+        confirmation_candidates.filter.return_value.first.wait_for.assert_awaited_once_with(timeout=15_000)
+        confirmation_candidates.first.wait_for.assert_not_awaited()
+
+    async def test_unconfirmed_store_does_not_navigate_to_product(self):
+        from stock_monitor.bestbuy_browser_watch import STORE_LOCATOR
+        page = MagicMock()
+        page.url = STORE_LOCATOR
+        page.goto = AsyncMock(return_value=SimpleNamespace(status=200))
+        mock_zip_form(page)
+        page.get_by_role.return_value.is_visible = AsyncMock(return_value=False)
+        card = page.locator.return_value.filter.return_value
+        card.wait_for = AsyncMock()
+        card.count = AsyncMock(return_value=1)
+        card.get_by_role.return_value.click = AsyncMock()
+        confirmed = page.get_by_text.return_value.or_.return_value.filter.return_value.first
+        confirmed.wait_for = AsyncMock(side_effect=TimeoutError("no visible confirmation"))
+        adapter = BestBuyRegionalBrowserAdapter(page, "00001", "Test Store")
+        adapter._restricted = AsyncMock(return_value=False)
+        with patch("stock_monitor.bestbuy_browser_watch.asyncio.sleep", new_callable=AsyncMock):
+            result = await adapter.probe_region()
+        self.assertEqual(result.status, ProbeStatus.REQUEST_FAILED)
+        self.assertEqual(result.phase, "store_confirmation")
+        self.assertEqual(result.page_signal, PageSignal.UNKNOWN)
+        self.assertFalse(adapter._selected)
+        self.assertEqual([call.args[0] for call in page.goto.await_args_list], [STORE_LOCATOR])
         card.get_by_role.return_value.click.assert_awaited_once()
 
     async def test_selects_literal_first_card_and_reads_name(self):
@@ -113,7 +144,7 @@ class RegionalTests(unittest.IsolatedAsyncioTestCase):
         card.count = AsyncMock(return_value=1)
         card.get_by_role.return_value.first.inner_text = AsyncMock(return_value="Pacific Sales Example")
         card.get_by_role.return_value.click = AsyncMock()
-        page.get_by_text.return_value.or_.return_value.first.wait_for = AsyncMock()
+        page.get_by_text.return_value.or_.return_value.filter.return_value.first.wait_for = AsyncMock()
         adapter = BestBuyRegionalBrowserAdapter(page, "00001")
         adapter._restricted = AsyncMock(return_value=False)
         with patch("stock_monitor.bestbuy_browser_watch.asyncio.sleep", new_callable=AsyncMock), contextlib.redirect_stdout(io.StringIO()):

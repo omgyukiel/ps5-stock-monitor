@@ -227,7 +227,11 @@ class BestBuyRegionalBrowserAdapter:
             await card.get_by_role("button", name="Make This Your Store", exact=True).click(timeout=10_000)
             self._phase = "store_confirmation"
             confirmation = page.get_by_text(f"{self.store} has been marked as your store", exact=True)
-            await confirmation.or_(self._store_header()).first.wait_for(timeout=15_000)
+            # The toast may already exist in the DOM but be hidden. Select the
+            # first *visible* match, not the first DOM match across both clues.
+            # Never proceed merely because the store button was clicked.
+            confirmed = confirmation.or_(self._store_header()).filter(visible=True)
+            await confirmed.first.wait_for(timeout=15_000)
         if await self._restricted():
             return self._failure(ProbeStatus.HTTP_ERROR, "Access restriction after store selection")
         print(f"Best Buy ZIP {self.zip_code}: store selection confirmed; navigating to PS5.", flush=True)
