@@ -1,10 +1,10 @@
 # Copy this to monitor.local.yaml and supply your own locations.
 locations:
   zip_codes: []
-  pickup_radius_miles: null # Pending user preference
+  pickup_radius_miles: 25
 price_policy:
   currency: USD
-  standalone_msrp: null # Verify before enabling price-filtered alerts
+  standalone_msrp: 649.99 # US MSRP effective 2026-04-02; verify future changes
   max_markup: 100
 retailers:
   costco: {shipping: true, pickup: false}
