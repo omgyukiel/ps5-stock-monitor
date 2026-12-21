@@ -56,7 +56,7 @@ class BestBuyBrowserTests(unittest.IsolatedAsyncioTestCase):
         page = fake_page()
         adapter = BestBuyBrowserAdapter(page)
         async def navigate(*args, **kwargs):
-            adapter._observe_response(SimpleNamespace(url="https://www.bestbuy.com/api", status=429,
+            adapter._access.observe_response(SimpleNamespace(url="https://www.bestbuy.com/api", status=429,
                                                       request=SimpleNamespace(resource_type="fetch")))
             return SimpleNamespace(status=200)
         page.goto.side_effect = navigate
