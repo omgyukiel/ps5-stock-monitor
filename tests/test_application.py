@@ -300,6 +300,10 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
+        manager.__aenter__.return_value.firefox.launch.assert_awaited_once_with(
+            headless=False, firefox_user_prefs={"permissions.default.geo": 2},
+        )
+        self.assertEqual(browser.new_context.await_count, 2)
         self.assertEqual([a.zip_code for a in seen], ["00001", "00002"])
         self.assertIs(seen[0]._context, contexts[0])
         self.assertIs(seen[1]._context, contexts[1])

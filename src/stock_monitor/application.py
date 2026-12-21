@@ -222,7 +222,11 @@ async def run_bestbuy(plan: SourcePlan, notifier, *, high_priority=False, hold_o
 
     try:
         async with async_playwright() as playwright, AsyncExitStack() as stack:
-            browser = await playwright.firefox.launch(headless=False)
+            # Location is chosen through the explicit ZIP form. Decline device
+            # location requests in the temporary browser; do not spoof a location.
+            browser = await playwright.firefox.launch(
+                headless=False, firefox_user_prefs={"permissions.default.geo": 2},
+            )
             stack.push_async_callback(browser.close)
             if plan.page_only:
                 context = await browser.new_context(accept_downloads=False)
