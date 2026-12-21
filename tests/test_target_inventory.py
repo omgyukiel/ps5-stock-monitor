@@ -29,11 +29,11 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
             def handler(request):
                 self.assertEqual(str(request.url.copy_with(query=None)), INVENTORY_URL)
                 self.assertEqual(dict(request.url.params), {"key": "test-key", "tcin": "90188801",
-                    "nearby": "90035", "radius": "50", "limit": "20", "include_only_available_stores": "true",
+                    "nearby": "00001", "radius": "50", "limit": "20", "include_only_available_stores": "true",
                     "requested_quantity": "1", "visitor_id": "test-visitor", "channel": "WEB", "page": "/p/A-90188801"})
                 return httpx.Response(200, json=specimen(count))
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-                result = await TargetInventoryAdapter(http, "test-key", "test-visitor").probe("90035")
+                result = await TargetInventoryAdapter(http, "test-key", "test-visitor").probe("00001")
             self.assertEqual(result.status, ProbeStatus.PARSED)
             self.assertEqual(result.availability, availability)
             self.assertEqual(result.location_count, count)
@@ -62,16 +62,16 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
                   contextlib.redirect_stdout(io.StringIO())):
                 code = await watch_target_inventory(TargetInventoryAdapter(http, "key", "visitor"),
                     PushoverClient(push_http, PushoverCredentials(app_token="test", user_key="test")),
-                    search_zips=("90035", "93727"), checks=8)
+                    search_zips=("00001", "00002"), checks=8)
         self.assertEqual(code, 0)
-        self.assertEqual(zips, ["90035", "93727"] * 4)
+        self.assertEqual(zips, ["00001", "00002"] * 4)
         self.assertEqual(sleep.await_count, 7)
         sleep.assert_awaited_with(30)
         self.assertEqual(len(messages), 3)
-        self.assertEqual(messages[0]["title"], ["Target | 90035"])
+        self.assertEqual(messages[0]["title"], ["Target | 00001"])
         self.assertEqual(messages[0]["message"], [f"{LISTING.url}\nStatus updated to: in_stock\nAvailable locations: 2"])
-        self.assertEqual(messages[1]["title"], ["Target | 93727"])
-        self.assertEqual(messages[2]["title"], ["Target | 90035"])
+        self.assertEqual(messages[1]["title"], ["Target | 00002"])
+        self.assertEqual(messages[2]["title"], ["Target | 00001"])
 
     async def test_access_failure_stops_all_regions(self):
         for response in (httpx.Response(403), httpx.Response(429), httpx.Response(200, json=specimen(3, "77464001"))):
@@ -84,7 +84,7 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
                       contextlib.redirect_stdout(io.StringIO())):
                     notifier = AsyncMock()
                     code = await watch_target_inventory(TargetInventoryAdapter(http, "key", "visitor"),
-                        notifier, search_zips=("90035", "93727"), checks=2)
+                        notifier, search_zips=("00001", "00002"), checks=2)
             self.assertEqual(code, 1)
             self.assertEqual(len(calls), 1)
             notifier.send.assert_not_awaited()
@@ -106,11 +106,11 @@ class CliTests(unittest.TestCase):
             return httpx.Response(200, json=specimen())
         http = httpx.AsyncClient(transport=httpx.MockTransport(retailer))
         with (patch("stock_monitor.cli.httpx.AsyncClient", return_value=http),
-              patch("stock_monitor.cli.load_target_inventory_settings", return_value=("key", "visitor", ("90035", "93727"))),
+              patch("stock_monitor.cli.load_target_inventory_settings", return_value=("key", "visitor", ("00001", "00002"))),
               patch("stock_monitor.cli.load_pushover_credentials") as credentials,
               patch("stock_monitor.cli.asyncio.sleep", new_callable=AsyncMock) as sleep,
               contextlib.redirect_stdout(io.StringIO())):
             self.assertEqual(main(["probe-target-inventory", "--confirm-permitted-access", "--interval", "30"]), 0)
-        self.assertEqual(calls, ["90035", "93727"])
+        self.assertEqual(calls, ["00001", "00002"])
         credentials.assert_not_called()
         sleep.assert_awaited_once_with(30)

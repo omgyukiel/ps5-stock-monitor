@@ -270,9 +270,13 @@ class InventoryCliTests(unittest.TestCase):
             config = config.replace("zip_codes: []", 'zip_codes: ["12345"]')
             config = config.replace("poll_interval_seconds: 60} # minimum 30", "poll_interval_seconds: 75}")
             config_path.write_text(config, encoding="utf-8")
+            real_client = httpx.AsyncClient
+            def mock_client():
+                return real_client(transport=httpx.MockTransport(lambda request: self.fail("Unexpected request")))
             for override, expected in (([], 75), (["--interval", "30"], 30)):
                 with (patch.dict(os.environ, {"COSTCO_INVENTORY_CLIENT_ID": CLIENT_ID}),
                       patch("stock_monitor.cli.load_pushover_credentials"),
+                      patch("stock_monitor.cli.httpx.AsyncClient", side_effect=lambda **kw: mock_client()),
                       patch("stock_monitor.cli.watch_costco_inventory", new_callable=AsyncMock) as watch,
                       contextlib.redirect_stdout(io.StringIO())):
                     watch.return_value = 0
