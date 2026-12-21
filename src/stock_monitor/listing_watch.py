@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Protocol, TypeVar
 
-from .adapters.public_page import PageSignal, ProbeStatus
+from .signals import PageSignal, ProbeStatus
 from .notifications import PushoverClient, PushoverMessage
 from .models import Vendor
 from .polling import DEFAULT_INTERVAL_SECONDS, validate_interval

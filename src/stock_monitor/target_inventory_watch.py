@@ -4,7 +4,7 @@ import asyncio
 from datetime import datetime, timezone
 
 from .adapters.target_inventory import LISTING, STORE_LIMIT, TargetInventoryAdapter, TargetInventoryResult
-from .adapters.public_page import ProbeStatus
+from .signals import ProbeStatus
 from .listing_watch import ListingEpisode
 from .models import Vendor
 from .notifications import PushoverClient, PushoverMessage, listing_notification

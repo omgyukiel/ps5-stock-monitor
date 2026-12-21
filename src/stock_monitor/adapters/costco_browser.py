@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from .costco import (
     LISTING, MAX_HTML_BYTES, CostcoProbeResult, DeliveryClue, LocationMatch, parse_listing,
 )
-from .public_page import ProbeStatus
+from ..signals import ProbeStatus
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator, Page, Response

@@ -11,7 +11,7 @@ import httpx
 from stock_monitor.adapters.playstation_inventory import (
     INVENTORY_URL, LISTING, PRODUCT_CODE, PlayStationInventoryAdapter, parse_stock_status,
 )
-from stock_monitor.adapters.public_page import PageSignal, ProbeStatus
+from stock_monitor.signals import PageSignal, ProbeStatus
 from stock_monitor.cli import main
 from stock_monitor.config import PushoverCredentials
 from stock_monitor.models import Availability

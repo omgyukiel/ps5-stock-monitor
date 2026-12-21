@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from .public_page import ProbeStatus
+from ..signals import ProbeStatus
 
 
 @dataclass(frozen=True)

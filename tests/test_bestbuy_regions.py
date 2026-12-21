@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from stock_monitor.adapters.public_page import PageSignal, ProbeStatus
+from stock_monitor.signals import PageSignal, ProbeStatus
 from stock_monitor.bestbuy_browser_watch import (
     MARKERS, BestBuyRegionalBrowserAdapter, RegionalResult, watch_bestbuy_regions,
 )

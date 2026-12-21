@@ -8,7 +8,7 @@ from ..costco_sample_analysis import SampleReason, SampleSignal, analyze_sample
 from ..models import Availability, Vendor
 from ..policy import LISTINGS
 from .inventory_json import fetch_inventory_json
-from .public_page import PageSignal, ProbeStatus
+from ..signals import PageSignal, ProbeStatus
 
 
 LISTING = LISTINGS[Vendor.COSTCO]

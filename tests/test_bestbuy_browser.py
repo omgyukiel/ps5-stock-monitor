@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from stock_monitor.adapters.bestbuy_browser import LISTING, BestBuyBrowserAdapter, matches_listing
-from stock_monitor.adapters.public_page import ProbeStatus
+from stock_monitor.signals import ProbeStatus
 from stock_monitor.cli import main
 
 

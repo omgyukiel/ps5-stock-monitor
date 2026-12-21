@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from ..models import Vendor
 from ..policy import LISTINGS
-from .public_page import ProbeStatus
+from ..signals import ProbeStatus
 
 if TYPE_CHECKING:
     from playwright.async_api import Page, Response

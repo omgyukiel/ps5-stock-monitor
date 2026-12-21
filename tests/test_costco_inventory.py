@@ -15,7 +15,7 @@ import httpx
 from stock_monitor.adapters.costco_inventory import (
     INVENTORY_URL, LISTING, MAX_JSON_BYTES, CostcoInventoryAdapter,
 )
-from stock_monitor.adapters.public_page import PageSignal, ProbeStatus
+from stock_monitor.signals import PageSignal, ProbeStatus
 from stock_monitor.cli import main
 from stock_monitor.config import PushoverCredentials
 from stock_monitor.costco_inventory_watch import watch_costco_inventory

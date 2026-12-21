@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from .adapters.bestbuy_browser import LISTING, BestBuyBrowserAdapter, _ACCESS_MARKERS, matches_listing
-from .adapters.public_page import PageSignal, ProbeStatus
+from .signals import PageSignal, ProbeStatus
 from .listing_watch import ListingEpisode
 from .models import Vendor
 from .notifications import PushoverClient, listing_notification

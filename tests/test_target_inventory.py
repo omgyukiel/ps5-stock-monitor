@@ -8,7 +8,7 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from stock_monitor.adapters.public_page import ProbeStatus
+from stock_monitor.signals import ProbeStatus
 from stock_monitor.adapters.target_inventory import INVENTORY_URL, LISTING, TargetInventoryAdapter, parse_location_count
 from stock_monitor.cli import main
 from stock_monitor.config import PushoverCredentials
