@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from stock_monitor.adapters.costco_browser import CostcoBrowserAdapter, ZipSelection, is_listing_url, ready
+from stock_monitor.adapters.costco_browser import CostcoBrowserAdapter, ZipSelection, is_listing_url, ready, retry_after_seconds
 from stock_monitor.adapters.costco import LISTING, DeliveryClue, LocationMatch, ProbeStatus
 from stock_monitor.cli import main
 from test_costco import page, shipping
@@ -26,6 +26,48 @@ class FakePage:
 
 
 class BrowserAdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_initial_only_reports_first_throttle_without_zip_actions_or_reload(self):
+        fake = FakePage(page(shipping("Out of Stock")))
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        response = SimpleNamespace(url="https://www.costco.com/private-marker", status=429,
+                                   request=SimpleNamespace(resource_type="fetch"),
+                                   headers={"retry-after": "120", "private-marker": "00001"})
+        async def navigate(*args, **kwargs):
+            adapter._observe_response(response)
+            return SimpleNamespace(status=200)
+        fake.goto.side_effect = navigate
+        self.assertIsNone(await adapter.open())
+        result = await adapter.observe_initial(attempts=3)
+        self.assertEqual(result.browser_throttle_count, 1)
+        self.assertEqual(result.browser_fetch_response_count, 1)
+        self.assertEqual(result.browser_first_throttle_phase, "initial_navigation")
+        self.assertIsNotNone(result.browser_first_throttle_elapsed)
+        self.assertEqual(result.browser_retry_after_seconds, 120)
+        self.assertFalse(ready(result))
+        self.assertNotIn("private-marker", repr(result))
+        fake.goto.assert_awaited_once()
+        fake.content.assert_awaited_once()
+        fake.reload.assert_not_awaited()
+
+    async def test_initial_only_observes_existing_dom_without_retry(self):
+        fake = FakePage(page(shipping("Out of Stock", "00002")))
+        adapter = CostcoBrowserAdapter(fake, ZIP)
+        await adapter.open()
+        with patch("stock_monitor.adapters.costco_browser.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            result = await adapter.observe_initial(attempts=3)
+        self.assertEqual(result.location_match, LocationMatch.OTHER)
+        self.assertEqual(fake.content.await_count, 3)
+        sleep.assert_awaited_with(1)
+        fake.goto.assert_awaited_once()
+        fake.reload.assert_not_awaited()
+
+    async def test_retry_after_is_sanitized_and_supports_both_formats(self):
+        self.assertEqual(retry_after_seconds(" 120 "), 120)
+        self.assertEqual(retry_after_seconds("Wed, 21 Oct 2015 07:28:00 GMT"), 0)
+        self.assertIsNone(retry_after_seconds("private-marker"))
+        self.assertIsNone(retry_after_seconds(None))
+        self.assertIsNone(retry_after_seconds("-30"))
+
     async def test_shipping_lookup_error_waits_for_real_status_without_reload(self):
         error = page("<div>Sorry, we are unable to determine shipping availability.</div>" + shipping("Unavailable"))
         fake = FakePage(error)

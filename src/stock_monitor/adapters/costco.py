@@ -64,6 +64,11 @@ class CostcoProbeResult:
     delivery_unavailable_banner_seen: bool = False
     delivery_lookup_error_seen: bool = False
     browser_fetch_error_statuses: tuple[int, ...] = ()
+    browser_fetch_response_count: int = 0
+    browser_throttle_count: int = 0
+    browser_first_throttle_elapsed: float | None = None
+    browser_first_throttle_phase: str | None = None
+    browser_retry_after_seconds: int | None = None
 
 
 class _CostcoHTML(HTMLParser):

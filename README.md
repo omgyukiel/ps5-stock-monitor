@@ -158,7 +158,15 @@ This creates a single Chromium process with an independent non-persistent browse
 
 ### Shipping lookup failures
 
-A yellow message stating Costco cannot determine shipping availability is **unknown**, not a confirmed negative inventory observation; bare “Unavailable” alone is likewise insufficient. The browser diagnostic reports the explicit lookup-error banner and any observed first-party fetch/XHR HTTP error status codes (403, 429, or selected 5xx), without recording endpoint URLs, request or response bodies, or headers. These aggregate codes cannot identify the inventory endpoint or prove bot detection. The rendering wait observes the existing DOM without issuing extra requests; persistent errors stop the watcher, and it stops immediately on first-party 429 or a lookup error accompanied by first-party 403. Do not use another identity, stealth or challenge solving to circumvent an access restriction. A normal signed-out browser and the Playwright window may show different states; compare the same ZIP and manual vs automatic selection to investigate the source of that difference.
+A yellow message stating Costco cannot determine shipping availability is **unknown**, not a confirmed negative inventory observation; bare “Unavailable” alone is likewise insufficient. The browser diagnostic reports the explicit lookup-error banner and any observed first-party fetch/XHR HTTP error status codes (403, 429, or selected 5xx), without recording endpoint URLs, request or response bodies, or raw headers. These aggregate codes cannot identify the inventory endpoint or prove bot detection. The rendering wait observes the existing DOM without issuing extra requests; persistent errors stop the watcher, and it stops immediately on first-party 429 or a lookup error accompanied by first-party 403. Do not use another identity, stealth or challenge solving to circumvent an access restriction. A normal signed-out browser and the Playwright window may show different states; compare the same ZIP and manual vs automatic selection to investigate the source of that difference.
+
+For troubleshooting, the initial-navigation-only diagnostic observes the existing DOM and ordinary first-party fetch/XHR responses for up to about 15 seconds following the one initial navigation, without interacting with the ZIP form or reloading. Use only when permitted and after any rate-limit cooldown, not as an automated retry:
+
+```sh
+uv run --locked --extra browser stock-monitor probe-costco-browser --acknowledge-site-terms --initial-only
+```
+
+Do not interact with the opened window. The output includes first-party response and 429 counts, the elapsed time and program phase when the first 429 was received, and a sanitized `Retry-After` delay if supplied. If the first 429 precedes all ZIP interaction, ZIP submission cannot have caused that particular response. These observations cannot establish the retailer's classification rule or which service returned the failure. No request endpoint, private ZIP, cookie, raw header, response body, browser fingerprint modification or replay is used or logged. A 429 ends the observation immediately; the diagnostic never schedules a retry.
 
 ## Best Buy API feasibility probe (optional)
 

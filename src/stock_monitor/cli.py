@@ -83,8 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
         region_selection = browser.add_mutually_exclusive_group()
         region_selection.add_argument("--region", type=int, default=1,
                                       help="1-based index in the private ZIP list (default: 1)")
-        browser.add_argument("--auto-zip", action="store_true",
+        modes = browser.add_mutually_exclusive_group()
+        modes.add_argument("--auto-zip", action="store_true",
                              help="Try the normal public ZIP form; fall back to manual selection")
+        if command.startswith("probe"):
+            modes.add_argument("--initial-only", action="store_true",
+                               help="Observe initial page for up to 15 seconds; do not select a ZIP or reload")
         if command.startswith("watch"):
             region_selection.add_argument("--all-regions", action="store_true",
                                           help="One isolated context per configured ZIP, serial checks")
@@ -238,12 +242,21 @@ def print_costco_diagnostic(result: CostcoProbeResult, *, browser: bool = False)
     if browser:
         statuses = ", ".join(map(str, result.browser_fetch_error_statuses)) or "none observed"
         print(f"First-party browser fetch/XHR error statuses: {statuses} (endpoint not identified)")
+        print(f"First-party fetch/XHR responses observed: {result.browser_fetch_response_count}")
+        print(f"First-party fetch/XHR 429 responses observed: {result.browser_throttle_count}")
+        if result.browser_first_throttle_elapsed is not None:
+            print(f"First 429 received: +{result.browser_first_throttle_elapsed:.2f}s after navigation start "
+                  f"(phase: {result.browser_first_throttle_phase})")
+        if result.browser_throttle_count or result.http_status == 429:
+            cooldown = (f"{result.browser_retry_after_seconds} seconds"
+                        if result.browser_retry_after_seconds is not None else "not specified or unparseable")
+            print(f"Retry-After cooldown: {cooldown}; no automatic retry.")
     print(f"Displayed ZIP match: {result.location_match.value}")
     print(f"Warehouse context present (ignored for shipping): {result.warehouse_status_seen}")
     print(f"Cart control within product section: {result.cart_control_seen}")
     print(f"Listing page signal: {result.page_signal.value}")
     if browser:
-        print("Browser location was selected through the public UI. No ZIP values printed or delivery guarantee.")
+        print("No ZIP values printed or delivery guarantee. Displayed region may be unverified.")
     else:
         print("Configured ZIPs were not sent or printed. No delivery guarantee or notification.")
 
@@ -297,12 +310,20 @@ async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
                     print_costco_diagnostic(failure, browser=True)
                     print("Stopped; no retry or alternate navigation.")
                     return 1
+                if not watch and args.initial_only:
+                    print("Initial-load diagnostic: do not interact with the window. No ZIP selection or reload.", flush=True)
+                    result = await adapter.observe_initial()
+                    print_costco_diagnostic(result, browser=True)
+                    print("One initial navigation completed; no automatic retry or notification.")
+                    return int(result.status is not ProbeStatus.PARSED or result.delivery_lookup_error_seen
+                               or 429 in result.browser_fetch_error_statuses)
                 print(f"Costco region #{index}. Remain signed out; do not solve access challenges.",
                       flush=True)
                 if args.auto_zip:
                     selection = await adapter.select_zip()
                     print(f"ZIP selection detail: {adapter.selection_diagnostic}", flush=True)
                     if selection is ZipSelection.STOPPED:
+                        print_costco_diagnostic(await adapter.wait_for_delivery(attempts=1), browser=True)
                         print("Automatic location selection stopped on unrecognized/blocked page.")
                         return 1
                     if selection is ZipSelection.ALREADY_MATCHED:
@@ -310,9 +331,11 @@ async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
                     elif selection is ZipSelection.SUBMITTED:
                         print("Submitted the normal delivery ZIP form; waiting for a match.", flush=True)
                     else:
+                        adapter.begin_manual_selection()
                         print("ZIP form unavailable or ambiguous; select this region manually.",
                               flush=True)
                 else:
+                    adapter.begin_manual_selection()
                     print(f"Select ZIP #{index} from your private config in the new Costco window.",
                           flush=True)
                 print("Waiting up to two minutes for a matching standard-delivery indicator.", flush=True)
