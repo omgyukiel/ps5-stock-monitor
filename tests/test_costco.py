@@ -80,6 +80,61 @@ class CostcoParsingTests(unittest.TestCase):
             with self.subTest(markup=markup):
                 self.assertEqual(parse_listing(markup, ZIPS).page_signal, PageSignal.UNKNOWN)
 
+    def test_screenshot_style_zip_plus_four_and_separate_tiles(self):
+        markup = page("""
+          <a href="#zip">00001-1234</a><span>Out of Stock</span>
+          <a href="#warehouse">Example warehouse</a><span>In Stock</span>
+          <div><strong>Delivery</strong><span>Out of Stock</span></div>
+          <div><strong>In-Warehouse</strong><span>In Stock</span></div>
+          <div><strong>Same-Day Delivery</strong><span>In Stock</span></div>
+          <div>Item out of stock for delivery at 00001-1234.</div>
+          <button>Change ZIP Code</button>
+        """)
+        result = parse_listing(markup, ZIPS)
+        self.assertEqual(result.location_match, LocationMatch.CONFIGURED)
+        self.assertEqual(result.delivery_clue, DeliveryClue.UNAVAILABLE)
+        self.assertEqual(result.page_signal, PageSignal.UNAVAILABLE_INDICATOR)
+        self.assertTrue(result.delivery_zip_control_seen)
+        self.assertTrue(result.delivery_tile_status_seen)
+        self.assertTrue(result.delivery_unavailable_banner_seen)
+        self.assertNotIn("00001", repr(result))
+        self.assertNotIn("1234", repr(result))
+
+    def test_standard_delivery_tile_without_displayed_zip_is_only_advisory(self):
+        result = parse_listing(page(
+            "<div>Delivery<span>In Stock</span></div>"
+            "<div>In-Warehouse<span>Out of Stock</span></div>"
+            "<div>Same-Day Delivery<span>Out of Stock</span></div>"
+        ), ZIPS)
+        self.assertEqual(result.page_signal, PageSignal.POSSIBLE_RESTOCK)
+        self.assertEqual(result.location_match, LocationMatch.UNKNOWN)
+        self.assertFalse(result.observation.fulfillment_verified)
+
+    def test_same_day_tile_without_standard_delivery_never_notifies(self):
+        for wording in ("Same-Day Delivery", "Same Day Delivery", "Sameday Delivery"):
+            result = parse_listing(page(
+                f"<a>00001-1234</a><span>In Stock</span><div>{wording}</div><span>In Stock</span>"
+            ), ZIPS)
+            self.assertEqual(result.page_signal, PageSignal.UNKNOWN)
+            self.assertFalse(result.delivery_tile_status_seen)
+            self.assertFalse(result.delivery_context_seen)
+
+    def test_delivery_tile_and_banner_conflict_is_not_positive(self):
+        result = parse_listing(page(
+            "<div>Delivery<span>In Stock</span></div>"
+            "<div>Item out of stock for delivery at 00001-1234.</div>"
+        ), ZIPS)
+        self.assertEqual(result.page_signal, PageSignal.CONFLICTING)
+
+    def test_screenshot_banner_can_match_zip_without_control(self):
+        result = parse_listing(page(
+            "<div>Item out of stock for delivery at 00002-9876.</div>"
+        ), ZIPS)
+        self.assertEqual(result.location_match, LocationMatch.CONFIGURED)
+        self.assertEqual(result.page_signal, PageSignal.UNAVAILABLE_INDICATOR)
+        self.assertTrue(result.delivery_unavailable_banner_seen)
+        self.assertFalse(result.delivery_zip_control_seen)
+
     def test_wrong_identity_rejected(self):
         for markup in (
             page(shipping(), item="1792106"),

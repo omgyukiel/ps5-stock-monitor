@@ -21,6 +21,12 @@ LISTING = LISTINGS[Vendor.COSTCO]
 USER_AGENT = "ps5-stock-monitor/0.1 (personal listing monitor)"
 MAX_HTML_BYTES = 8 * 1024 * 1024
 PRODUCT_NAME = "Sony Playstation 5 Slim Disc Console and DualSense Controller Bundle"
+_ZIP = r"[0-9]{5}(?:\s*-\s*[0-9]{4})?"
+_STATUS = r"(unavailable|available|out of stock|in stock)"
+# Parse the complete method label, including Same-Day Delivery, so that
+# its trailing word "Delivery" can never be treated as standard delivery.
+_TILE = re.compile(r"(?<![\w-])(same[- ]?day delivery|in[- ]warehouse|delivery)\s+" + _STATUS + r"\b")
+_BANNER = re.compile(r"\bitem (?:is )?out of stock for delivery at\s+(" + _ZIP + r")(?![0-9-])")
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 
 
@@ -52,6 +58,10 @@ class CostcoProbeResult:
     warehouse_status_seen: bool = False
     cart_control_seen: bool = False
     page_signal: PageSignal = PageSignal.UNKNOWN
+    delivery_context_seen: bool = False
+    delivery_zip_control_seen: bool = False
+    delivery_tile_status_seen: bool = False
+    delivery_unavailable_banner_seen: bool = False
 
 
 class _CostcoHTML(HTMLParser):
@@ -62,6 +72,7 @@ class _CostcoHTML(HTMLParser):
         self.text: list[str] = []
         self.section_text: list[str] = []
         self.buttons: list[str] = []
+        self.zip_controls: set[str] = set()
         self.section_count = 0
         self._active = False
         self._stack: list[tuple[str, bool]] = []
@@ -88,7 +99,7 @@ class _CostcoHTML(HTMLParser):
                 self._heading_tag = tag
             if tag == "footer":
                 self._active = False
-            if self._active and (tag == "button" or (tag == "a" and attrs.get("role") == "button")):
+            if self._active and tag in {"button", "a"}:
                 if "disabled" not in attrs and (attrs.get("aria-disabled") or "").lower() != "true":
                     self._control = []
                     self._control_tag = tag
@@ -122,7 +133,11 @@ class _CostcoHTML(HTMLParser):
             self._heading = None
         if tag == self._control_tag and self._control is not None:
             if self._active:
-                self.buttons.append(_normalize("".join(self._control)))
+                label = _normalize("".join(self._control))
+                if re.fullmatch(_ZIP, label):
+                    self.zip_controls.add(label)
+                if self._control_tag == "button" or label in {"add", "add to cart"}:
+                    self.buttons.append(label)
             self._control = None
         if tag in {"main", "body"}:
             self._active = False
@@ -163,35 +178,52 @@ def parse_listing(html: str, zip_codes: tuple[str, ...] = ()) -> CostcoProbeResu
 
     section = _normalize(" ".join(parser.section_text))
     matched = parser.section_count == 1
-    zip_buttons = {control for control in parser.buttons if re.fullmatch(r"[0-9]{5}", control)}
+    zip_controls = parser.zip_controls
+    banner_zips = set(_BANNER.findall(section)) if matched else set()
+    candidates = zip_controls | banner_zips
+    base_zips = {candidate[:5] for candidate in candidates}
     location = LocationMatch.UNKNOWN
     clue = DeliveryClue.UNKNOWN
     warehouse = matched and ("warehouse" in section or "in-warehouse" in section)
     cart = matched and any(control in {"add", "add to cart"} for control in parser.buttons)
-    delivery_context = bool(re.search(r"\b(?:delivery|shipping|ship to)\b", section))
-    if matched and len(zip_buttons) == 1:
-        selected = next(iter(zip_buttons))
+    standard_context_text = re.sub(r"\bsame[- ]?day delivery\b", "", section)
+    delivery_context = matched and bool(
+        re.search(r"\b(?:delivery|shipping|ship to)\b", standard_context_text)
+    )
+    tile_states = {
+        status for method, status in _TILE.findall(section) if method == "delivery"
+    } if matched else set()
+    statuses = set(tile_states)
+    if matched and len(base_zips) == 1:
+        selected = next(iter(base_zips))
         if zip_codes:
             location = LocationMatch.CONFIGURED if selected in zip_codes else LocationMatch.OTHER
-        # Match a status immediately following the ZIP control. Never treat a
-        # warehouse stock message or an unrelated Add button as shipping.
+        # The ZIP may be a regular link and may include its four-digit extension.
+        # Only match directly adjacent availability wording, not another method.
         if delivery_context:
-            statuses = set(re.findall(
+            statuses.update(re.findall(
                 r"(?<![0-9])" + re.escape(selected)
-                + r"(?![0-9])\s+(unavailable|available|out of stock|in stock)\b",
+                + r"(?:\s*-\s*[0-9]{4})?(?![0-9-])\s+" + _STATUS + r"\b",
                 section,
             ))
-            positive = bool(statuses & {"available", "in stock"})
-            negative = bool(statuses & {"unavailable", "out of stock"})
-            if positive and negative:
-                clue = DeliveryClue.CONFLICTING
-            elif positive:
-                clue = DeliveryClue.AVAILABLE
-            elif negative:
-                clue = DeliveryClue.UNAVAILABLE
+        if banner_zips:
+            statuses.add("out of stock")
 
-    # No contextual ZIP/availability evidence -> unknown, even if the
-    # warehouse portion of the page says In Stock or Unavailable.
+    # A clearly labeled standard-delivery tile is a listing-level clue even
+    # when the public response omits its ZIP. It never verifies fulfillment.
+    # Multiple distinct ZIPs make the context ambiguous, so do not alert.
+    if matched and len(base_zips) <= 1:
+        positive = bool(statuses & {"available", "in stock"})
+        negative = bool(statuses & {"unavailable", "out of stock"})
+        if positive and negative:
+            clue = DeliveryClue.CONFLICTING
+        elif positive:
+            clue = DeliveryClue.AVAILABLE
+        elif negative:
+            clue = DeliveryClue.UNAVAILABLE
+
+    # Warehouse / same-day availability and a missing delivery tile alone
+    # still leave the result unknown.
     signal = {
         DeliveryClue.AVAILABLE: PageSignal.POSSIBLE_RESTOCK,
         DeliveryClue.UNAVAILABLE: PageSignal.UNAVAILABLE_INDICATOR,
@@ -202,6 +234,10 @@ def parse_listing(html: str, zip_codes: tuple[str, ...] = ()) -> CostcoProbeResu
         ProbeStatus.PARSED, _observation(True), product_section_matched=matched,
         delivery_clue=clue, location_match=location, warehouse_status_seen=warehouse,
         cart_control_seen=cart, page_signal=signal,
+        delivery_context_seen=delivery_context,
+        delivery_zip_control_seen=matched and bool(zip_controls),
+        delivery_tile_status_seen=matched and bool(tile_states),
+        delivery_unavailable_banner_seen=matched and bool(banner_zips),
     )
 
 
