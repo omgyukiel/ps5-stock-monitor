@@ -1,12 +1,13 @@
 """Experimental read-only public PlayStation Direct listing diagnostic.
 
 Not a shipping-inventory API. No authentication, private endpoints, browser
-impersonation, challenge solving, automatic retries, or recurring requests.
+impersonation, challenge solving or automatic retries. Scheduling is separate.
 """
 
 import json
+import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import StrEnum
 from html.parser import HTMLParser
@@ -18,7 +19,7 @@ from ..policy import LISTINGS
 
 LISTING = LISTINGS[Vendor.PLAYSTATION]
 MAX_HTML_BYTES = 4 * 1024 * 1024
-USER_AGENT = "ps5-stock-monitor/0.1 (personal listing diagnostic)"
+USER_AGENT = "ps5-stock-monitor/0.1 (personal listing monitor)"
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 
 
@@ -31,6 +32,13 @@ class ProbeStatus(StrEnum):
     UNRECOGNIZED_PRODUCT = "unrecognized_product"
 
 
+class PageSignal(StrEnum):
+    POSSIBLE_RESTOCK = "possible_restock"
+    UNAVAILABLE_INDICATOR = "unavailable_indicator"
+    CONFLICTING = "conflicting"
+    UNKNOWN = "unknown"
+
+
 @dataclass(frozen=True)
 class PlayStationProbeResult:
     status: ProbeStatus
@@ -40,6 +48,10 @@ class PlayStationProbeResult:
     restock_marker: bool = False
     cart_button_marker: bool = False
     structured_offer_count: int = 0
+    product_section_matched: bool = False
+    scoped_unavailable_marker: bool = False
+    scoped_cart_marker: bool = False
+    page_signal: PageSignal = PageSignal.UNKNOWN
 
 
 def _normalize(value: str) -> str:
@@ -66,6 +78,12 @@ class _ListingHTML(HTMLParser):
         self._heading: list[str] | None = None
         self._button: list[str] | None = None
         self._script: list[str] | None = None
+        self.scoped_text: list[str] = []
+        self.scoped_buttons: list[str] = []
+        self.scope_count = 0
+        self._scope_active = False
+        self._button_tag: str | None = None
+        self._button_scoped = False
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -73,15 +91,21 @@ class _ListingHTML(HTMLParser):
             (self._stack and self._stack[-1][1])
             or tag in {"head", "script", "style", "template", "noscript", "svg"}
             or "hidden" in attrs
-            or attrs.get("aria-hidden") == "true"
+            or (attrs.get("aria-hidden") or "").lower() == "true"
+            or bool(re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", attrs.get("style") or "", re.I))
         )
         if tag == "script" and (attrs.get("type") or "").lower() == "application/ld+json":
             self._script = []
         if not blocked:
+            if tag in {"h1", "h2", "footer"}:
+                self._scope_active = False
             if tag == "h1":
                 self._heading = []
-            if tag == "button" and "disabled" not in attrs and attrs.get("aria-disabled") != "true":
+            is_control = tag == "button" or (tag == "a" and attrs.get("role") == "button")
+            if is_control and "disabled" not in attrs and (attrs.get("aria-disabled") or "").lower() != "true":
                 self._button = []
+                self._button_tag = tag
+                self._button_scoped = self._scope_active
         if tag not in _VOID:
             self._stack.append((tag, bool(blocked)))
 
@@ -96,6 +120,8 @@ class _ListingHTML(HTMLParser):
         if self._stack and self._stack[-1][1]:
             return
         self.text.append(data)
+        if self._scope_active:
+            self.scoped_text.append(data)
         if self._heading is not None:
             self._heading.append(data)
         if self._button is not None:
@@ -106,11 +132,21 @@ class _ListingHTML(HTMLParser):
             self.json_ld.append("".join(self._script))
             self._script = None
         if tag == "h1" and self._heading is not None:
-            self.headings.append("".join(self._heading))
+            heading = "".join(self._heading)
+            self.headings.append(heading)
             self._heading = None
-        if tag == "button" and self._button is not None:
-            self.buttons.append("".join(self._button))
+            if _product_name_matches(heading):
+                self.scope_count += 1
+                self._scope_active = True
+        if tag == self._button_tag and self._button is not None:
+            label = "".join(self._button)
+            self.buttons.append(label)
+            if self._button_scoped and self._scope_active:
+                self.scoped_buttons.append(label)
             self._button = None
+            self._button_tag = None
+        if tag in {"main", "body"}:
+            self._scope_active = False
         for index in range(len(self._stack) - 1, -1, -1):
             if self._stack[index][0] == tag:
                 del self._stack[index:]
@@ -192,8 +228,11 @@ def _observation(*, availability=Availability.UNKNOWN, identified=False):
 
 def parse_listing(html: str) -> PlayStationProbeResult:
     parser = _ListingHTML()
-    parser.feed(html)
-    parser.close()
+    try:
+        parser.feed(html)
+        parser.close()
+    except (ValueError, AssertionError):
+        return PlayStationProbeResult(ProbeStatus.UNRECOGNIZED_PRODUCT, _observation())
     text = _normalize(" ".join(parser.text))
     restock = "regularly restocking this item" in text
     cart = any(_normalize(button) == "add to cart" for button in parser.buttons)
@@ -204,20 +243,48 @@ def parse_listing(html: str) -> PlayStationProbeResult:
     if not identified:
         return PlayStationProbeResult(ProbeStatus.UNRECOGNIZED_PRODUCT, _observation())
 
+    scoped_text = _normalize(" ".join(parser.scoped_text))
+    scope_matched = parser.scope_count == 1 and "this console has a disc drive" in scoped_text
+    unavailable = scope_matched and (
+        "regularly restocking this item" in scoped_text
+        or "currently unavailable" in scoped_text
+    )
+    scoped_cart = scope_matched and any(
+        _normalize(button) == "add to cart" for button in parser.scoped_buttons
+    )
     states = _offer_states(parser.json_ld)
     availability = Availability.UNKNOWN
     if states and len(set(states)) == 1:
         availability = states[0]
         # Static HTML can contain multiple UI states or unrelated cart widgets.
         # Do not turn conflicting clues into a positive or negative observation.
-        if (availability is Availability.IN_STOCK and restock) or (
-            availability is Availability.OUT_OF_STOCK and cart
+        if (availability is Availability.IN_STOCK and (unavailable or restock)) or (
+            availability is Availability.OUT_OF_STOCK and scoped_cart
         ):
             availability = Availability.UNKNOWN
+
+    # The independent page signal deliberately does not upgrade HTML clues
+    # into a StockObservation with verified stock or fulfillment.
+    schema_positive = Availability.IN_STOCK in states
+    schema_negative = Availability.OUT_OF_STOCK in states
+    positive = scoped_cart or schema_positive
+    negative = unavailable or schema_negative or (schema_positive and restock)
+    if positive and negative:
+        signal = PageSignal.CONFLICTING
+    elif states and (len(set(states)) > 1 or Availability.UNKNOWN in states):
+        signal = PageSignal.UNKNOWN
+    elif positive:
+        signal = PageSignal.POSSIBLE_RESTOCK
+    elif negative:
+        signal = PageSignal.UNAVAILABLE_INDICATOR
+    else:
+        signal = PageSignal.UNKNOWN
 
     return PlayStationProbeResult(
         ProbeStatus.PARSED, _observation(availability=availability, identified=True),
         restock_marker=restock, cart_button_marker=cart, structured_offer_count=len(states),
+        product_section_matched=scope_matched, scoped_unavailable_marker=unavailable,
+        scoped_cart_marker=scoped_cart, page_signal=signal,
     )
 
 
@@ -248,9 +315,6 @@ class PlayStationAdapter:
                         )
                     body.extend(chunk)
                 result = parse_listing(body.decode("utf-8", errors="replace"))
-                return PlayStationProbeResult(
-                    result.status, result.observation, code, result.restock_marker,
-                    result.cart_button_marker, result.structured_offer_count,
-                )
+                return replace(result, http_status=code)
         except httpx.RequestError:
             return PlayStationProbeResult(ProbeStatus.REQUEST_FAILED, _observation())

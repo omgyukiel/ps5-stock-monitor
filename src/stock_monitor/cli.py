@@ -10,6 +10,7 @@ import httpx
 from .adapters.playstation import PlayStationAdapter, ProbeStatus
 from .config import ConfigError, load_config, load_pushover_credentials
 from .notifications import DeliveryStatus, PushoverClient, PushoverMessage
+from .playstation_watch import MIN_INTERVAL_SECONDS, watch_playstation
 from .simulation import run_simulation
 
 
@@ -32,6 +33,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--acknowledge-site-terms", action="store_true",
         help="Acknowledge the retailer restricts automated access; no bypass or retries",
     )
+    watch = sub.add_parser("watch-playstation", help="Foreground possible-restock alerts (experimental)")
+    watch.add_argument("--acknowledge-site-terms", action="store_true")
+    watch.add_argument("--interval", type=int, default=MIN_INTERVAL_SECONDS,
+                       help="Seconds between check completions (minimum 60)")
+    watch.add_argument("--env-file", type=Path, default=Path(".env"))
+    watch.add_argument("--high-priority", action="store_true",
+                       help="Explicitly allow Pushover quiet-hour override")
     return parser
 
 
@@ -83,12 +91,42 @@ async def probe_playstation(acknowledged: bool) -> int:
     print(f"Matching structured offers: {result.structured_offer_count}")
     print(f"Restock wording present in HTML: {result.restock_marker}")
     print(f"Add-to-cart button markup present: {result.cart_button_marker}")
+    print(f"Product section matched: {result.product_section_matched}")
+    print(f"Unavailable wording within product section: {result.scoped_unavailable_marker}")
+    print(f"Cart control within product section: {result.scoped_cart_marker}")
+    print(f"Listing page signal: {result.page_signal.value}")
     print(f"Online availability evidence: {result.observation.availability.value}")
     print("Delivery availability is not verified. No ZIPs, credentials, or notifications used.")
     if result.status is not ProbeStatus.PARSED:
         print("Stopped after one attempt; no retry or alternate endpoint.")
         return 1
     return 0
+
+
+async def run_playstation_watch(args: argparse.Namespace) -> int:
+    if not args.acknowledge_site_terms:
+        print("The retailer restricts automated monitoring; --acknowledge-site-terms is required.")
+        return 2
+    if args.interval < MIN_INTERVAL_SECONDS:
+        print("The minimum check interval is 60 seconds.")
+        return 2
+    try:
+        credentials = load_pushover_credentials(args.env_file)
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}")
+        return 2
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+    print("Experimental PlayStation listing watcher. Possible-restock alerts only; "
+          "shipping is unverified. Press Ctrl+C to stop.", flush=True)
+    async with (
+        httpx.AsyncClient(follow_redirects=False) as retailer_http,
+        httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as push_http,
+    ):
+        return await watch_playstation(
+            PlayStationAdapter(retailer_http), PushoverClient(push_http, credentials),
+            interval_seconds=args.interval, high_priority=args.high_priority,
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -108,6 +146,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "probe-playstation":
         return asyncio.run(probe_playstation(args.acknowledge_site_terms))
+    if args.command == "watch-playstation":
+        try:
+            return asyncio.run(run_playstation_watch(args))
+        except KeyboardInterrupt:
+            print("Watcher stopped.")
+            return 0
     if args.command == "simulate":
         run_simulation()
         return 0

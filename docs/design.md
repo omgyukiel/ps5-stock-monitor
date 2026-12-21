@@ -24,7 +24,7 @@ retailer adapter (experimental PS probe) -> StockObservation
                                   Pushover sender (phone tested)
 ```
 
-Use a modular monolith. HTTPX clients should be persistent for each vendor with bounded timeouts, no secret-bearing request URLs in logs, and conservative per-vendor rate handling. Keep network I/O separate from domain policy; use synthetic transports for tests. The experimental PlayStation adapter is an explicit one-shot probe of a public product URL, not an authorized inventory feed or a production poller. Do not activate production polling on an unverified endpoint.
+Use a modular monolith. HTTPX clients should be persistent for each vendor with bounded timeouts, no secret-bearing request URLs in logs, and conservative per-vendor rate handling. Keep network I/O separate from domain policy; use synthetic transports for tests. The experimental PlayStation adapter makes a single request per call to a public product URL. Its optional foreground watcher is a separate advisory path, not an authorized inventory feed or a production poller. Do not activate production polling on an unverified endpoint.
 
 ## Domain invariants
 
@@ -41,6 +41,10 @@ Use a modular monolith. HTTPX clients should be persistent for each vendor with 
 The gate tracks the newest observation timestamp and whether a candidate has already been emitted for the current eligible episode, independently for each inventory key. Initial eligibility creates a candidate; repeated eligibility does not. A verified out-of-stock observation for the exact scoped offer, or a verified price above the cap, ends the episode. Unknown, incomplete, unverified, disabled or out-of-scope evidence cannot end it. The default maximum observation age is two minutes (provisional, not a source SLA); age is checked against an injected UTC-aware clock, and future or non-increasing timestamps are rejected. Unknown observations move the watermark forward so late responses cannot override newer evidence.
 
 This is an in-memory, single-process state machine exercised using synthetic observations. Candidate emission does not mean delivery was attempted or accepted. On restart the state is lost. The production design must atomically record a candidate and its delivery work, respect approved retention terms, and revalidate freshness before sending. Do not activate it as a live notifier until a legitimate source and that delivery path are available.
+
+## Experimental public-page advisory path
+
+The first PlayStation Direct live diagnostic returned HTTP 200 and showed the pinned product, no matching structured offer, restock wording, and no cart button. The user's browser rendered an unavailable state. Negative state is corroborated for that example; positive markup remains unverified. The public HTML parser now derives a separate `PageSignal`: exact product scope and unavailable text, an enabled scoped cart control or matching structured in-stock offer, conflicting evidence, or unknown. This never promotes generic online indicators into verified fulfillment. The foreground watcher converts a possible-positive episode to a clearly labeled advisory Pushover message linking the pinned public listing. Unknown signals do not re-arm the episode; explicit negative indicators do. It uses one serial request per check, at least 60 seconds after completion, separate HTTP clients for the retailer and Pushover, and stops on access/transport/identity/delivery failures. State is in memory. Static HTML does not prove a live buy control or delivery; the possible-restock path is separate from purchase eligibility.
 
 ## Configuration and secrets
 
@@ -60,4 +64,4 @@ Best Buy's API terms limit storing its response content. Do not build an indefin
 4. Offline transitions: synthetic observations produce and suppress alert candidates. Live vertical slice remains pending: only validated observations from permitted sources can be dispatched. Add bounded polling, durable deduplication/outbox where permitted, and health reporting after a real source is validated.
 5. Deployment: local reliability and Windows validation before a Linux Docker/VPS deployment.
 
-The repository implements normalized models, eligibility, an independent Pushover sender, a user-invoked phone test and an offline transition simulation. An experimental PlayStation public listing diagnostic is available but does not start a stock monitor, verify shipping or send purchase alerts.
+The repository implements normalized models, eligibility, an independent Pushover sender, a user-invoked phone test and an offline transition simulation. An experimental PlayStation public listing diagnostic and optional foreground advisory watcher are available; neither verifies shipping or sends purchase-ready alerts.
