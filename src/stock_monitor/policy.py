@@ -52,13 +52,8 @@ class AlertDecision(StrEnum):
     PRICE_ABOVE_CEILING = "price_above_ceiling"
 
 
-def evaluate_alert(observation: StockObservation, config: MonitorConfig) -> AlertDecision:
-    """Evaluate evidence only; no notification, state changes, or network calls."""
-    if observation.availability is Availability.UNKNOWN:
-        return AlertDecision.UNKNOWN
-    if observation.availability is Availability.OUT_OF_STOCK:
-        return AlertDecision.OUT_OF_STOCK
-
+def evaluate_scope(observation: StockObservation, config: MonitorConfig) -> AlertDecision:
+    """Verify identity and fulfillment scope independently of stock and price."""
     key = observation.key
     listing = LISTINGS[key.vendor]
     if key.product_id != listing.product_id or observation.correct_product is not True:
@@ -88,6 +83,20 @@ def evaluate_alert(observation: StockObservation, config: MonitorConfig) -> Aler
         ):
             return AlertDecision.LOCATION_OUT_OF_SCOPE
 
+    return AlertDecision.ELIGIBLE
+
+
+def evaluate_alert(observation: StockObservation, config: MonitorConfig) -> AlertDecision:
+    """Evaluate evidence only; no notification, state changes, or network calls."""
+    if observation.availability is Availability.UNKNOWN:
+        return AlertDecision.UNKNOWN
+    if observation.availability is Availability.OUT_OF_STOCK:
+        return AlertDecision.OUT_OF_STOCK
+
+    scope = evaluate_scope(observation, config)
+    if scope is not AlertDecision.ELIGIBLE:
+        return scope
+    listing = LISTINGS[observation.key.vendor]
     if listing.price_cap_required:
         ceiling = config.price_policy.ceiling
         if ceiling is None or observation.price is None:

@@ -9,17 +9,19 @@ Windows, macOS and Linux should run the same code. A later VPS will run a single
 ## Architecture and boundaries
 
 ```
-retailer adapter -> StockObservation -> evaluate_alert
-                       |                    |
-                       |                    v
-                       |            eligible observation
-                       |                    |
-                       v                    v
-                  health signal     transition / dedup policy (planned)
-                                            |
-                                            v
-                                   notification delivery
-                                      -> Pushover
+authorized retailer adapter (pending) -> StockObservation
+                                             |
+                                             v
+                                   freshness + scope + policy
+                                             |
+                                             v
+                                     transition gate (offline)
+                                             |
+                                             v
+                                    candidate / outbox (pending)
+                                             |
+                                             v
+                                  Pushover sender (phone tested)
 ```
 
 Use a modular monolith. HTTPX clients should be persistent for each vendor with bounded timeouts, no secret-bearing request URLs in logs, and conservative per-vendor rate handling. Keep network I/O separate from domain policy; use synthetic transports for tests. Do not build production polling on an unverified endpoint.
@@ -28,11 +30,17 @@ Use a modular monolith. HTTPX clients should be persistent for each vendor with 
 
 - The product registry pins seller-specific product identifiers and public links.
 - Inventory identity distinguishes vendor, listing, fulfillment and location. Shipping has an explicit ZIP or verified nationwide scope; pickup identifies a store. Generic online availability is a separate fulfillment value and is **not** shipping.
-- Availability is in stock, out of stock, or unknown. Unknown evidence is not negative stock evidence and must not reset a later deduplication state.
+- Availability is in stock, out of stock, or unknown. Unknown evidence is not negative stock evidence and must not reset deduplication state.
 - Product identity, condition, seller, fulfillment and location require positive evidence before approval. An in-stock signal alone is insufficient. Any required price without a verified ceiling is ineligible.
 - Pickup requires positive fulfillment evidence, a matching configured ZIP, and a distance at or below the configured radius. Overlapping store results will use the same inventory identity.
 - Timestamps are timezone-aware UTC; use decimal currency values instead of binary floating-point comparisons.
-- Eligibility is a pure function with an explicit reason. It is not a notification event, deduplication mechanism or a guarantee of successful checkout. Freshness and eligibility must be checked before dispatch once scheduling exists.
+- Eligibility is a pure function with an explicit reason. It is not a notification event or a guarantee of successful checkout. Freshness and eligibility must also be checked immediately before dispatch once scheduling exists.
+
+## Transition gate (implemented, offline)
+
+The gate tracks the newest observation timestamp and whether a candidate has already been emitted for the current eligible episode, independently for each inventory key. Initial eligibility creates a candidate; repeated eligibility does not. A verified out-of-stock observation for the exact scoped offer, or a verified price above the cap, ends the episode. Unknown, incomplete, unverified, disabled or out-of-scope evidence cannot end it. The default maximum observation age is two minutes (provisional, not a source SLA); age is checked against an injected UTC-aware clock, and future or non-increasing timestamps are rejected. Unknown observations move the watermark forward so late responses cannot override newer evidence.
+
+This is an in-memory, single-process state machine exercised using synthetic observations. Candidate emission does not mean delivery was attempted or accepted. On restart the state is lost. The production design must atomically record a candidate and its delivery work, respect approved retention terms, and revalidate freshness before sending. Do not activate it as a live notifier until a legitimate source and that delivery path are available.
 
 ## Configuration and secrets
 
@@ -47,9 +55,9 @@ Best Buy's API terms limit storing its response content. Do not build an indefin
 ## Verification gates
 
 1. Offline: configuration validation, strict policy decisions and mocked notification protocol.
-2. Phone: user sends an explicit normal-priority test notification from their PC; confirm receipt.
+2. Phone: explicit notification test from the user's PC; receipt confirmed by project owner.
 3. Retailer: a developer key, valid product and pickup responses, seller/condition evidence, location-specific availability semantics. See the diagnostic probe.
-4. Vertical slice: only an authenticated, validated observation becomes an alert. Then add bounded polling, persisted deduplication/outbox where permitted, and health reporting.
+4. Offline transitions: synthetic observations produce and suppress alert candidates. Live vertical slice remains pending: only validated observations from permitted sources can be dispatched. Add bounded polling, durable deduplication/outbox where permitted, and health reporting after a real source is validated.
 5. Deployment: local reliability and Windows validation before a Linux Docker/VPS deployment.
 
-The repository implements normalized models, eligibility, an independent Pushover sender, and a user-invoked phone test. It does not start a stock monitor or claim real inventory results. See the README for the explicit phone test and email backup.
+The repository implements normalized models, eligibility, an independent Pushover sender, a user-invoked phone test and an offline transition simulation. It does not start a stock monitor or claim real inventory results.

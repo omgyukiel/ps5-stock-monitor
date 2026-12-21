@@ -9,6 +9,7 @@ import httpx
 
 from .config import ConfigError, load_config, load_pushover_credentials
 from .notifications import DeliveryStatus, PushoverClient, PushoverMessage
+from .simulation import run_simulation
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -24,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--high-priority", action="store_true",
         help="Intentionally test a high-priority message that bypasses Pushover quiet hours",
     )
+    sub.add_parser("simulate", help="Exercise stock transitions with invented data, offline")
     return parser
 
 
@@ -72,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
         ceiling = config.price_policy.ceiling
         print(f"Standalone price ceiling: ${ceiling:.2f}" if ceiling is not None else "Standalone price ceiling unset; price-filtered alerts disabled.")
         print(f"Configured retailers: {len(config.retailers)} (not live integrations)")
+        return 0
+    if args.command == "simulate":
+        run_simulation()
         return 0
     if args.command == "notify-test":
         return asyncio.run(notify_test(args.env_file, args.high_priority))

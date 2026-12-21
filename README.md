@@ -15,7 +15,7 @@ Shipping is preferred. Best Buy and Target alerts must identify first-party sell
 
 ## Architecture
 
-Async Python monitor, HTTPX for permitted retailer requests, retailer-specific adapters, tri-state inventory observations, SQLite for durable state and alert delivery, and Pushover notifications. Start with a retailer feasibility spike and one end-to-end integration before expanding.
+Async Python monitor, HTTPX for permitted retailer requests, retailer-specific adapters, tri-state inventory observations, planned SQLite persistence for durable state and alert delivery (where permitted), and Pushover notifications. Start with a retailer feasibility spike and one end-to-end integration before expanding.
 
 The [retailer feasibility research](docs/retailer-research.md) identifies Best Buy's documented API as a candidate, but key registration is currently blocked and Query Builder requires a key. No live retailer adapter is enabled; use existing restock alerts while authorized data sources are investigated. The verified US MSRP baseline is $649.99 (effective April 2, 2026); the standalone price ceiling is $749.99. Pickup radius is 25 miles. Live API behavior and source-specific terms remain to be validated; no checkout automation.
 
@@ -47,7 +47,17 @@ uv run --locked stock-monitor notify-test
 
 Normal priority is used by default. Only add `--high-priority` if you deliberately want to check high-priority notification behavior. A successful API response means the message was accepted for delivery; confirm it appeared on your phone. No stock alert is implied, and failures are not retried automatically.
 
-While retailer access is blocked, keep native TrackaLacker/retailer alerts enabled. As a notification-only backup, you can use your private `@pomail.net` [Pushover email alias](https://blog.pushover.net/posts/2026/12/api-email) and a narrowly scoped mail rule for restock messages. Do not forward unrelated messages or expose the alias. Email delivery may be slower than native push, and this is not independent stock detection.
+Keep native TrackaLacker and retailer alerts enabled independently while retailer access is blocked. [TrackaLacker's terms](https://www.trackalacker.com/terms-of-service) prohibit automated relay of its alerts, including to personal software; do not forward them to Pushover, ingest its data, or use it to benchmark this monitor. See [retailer research](docs/retailer-research.md) for the current access decision.
+
+## Offline stock-transition simulation
+
+```sh
+uv run --locked stock-monitor simulate
+```
+
+The simulation uses invented observations, not the user's private configuration or live retailer data. It demonstrates two potential alert events, suppresses duplicate observations, rejects marketplace/over-ceiling offers, and preserves the last eligible episode through unknown stock signals. Confirmed unavailability or a verified price above the ceiling re-arms the detector. Old, future-dated and out-of-order evidence cannot create alerts. The default freshness window in the prototype is two minutes.
+
+The transition gate creates **candidates**, not sent notifications. It is in-memory and does not survive restarts. The simulation makes no network requests or phone notifications. An authorized retailer integration, source validation and durable delivery semantics are still required before running a real monitor.
 
 ## Best Buy API feasibility probe (optional)
 
