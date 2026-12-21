@@ -16,4 +16,5 @@ retailers:
   bestbuy:
     enabled: true
     poll_interval_seconds: 60
+    headless: false
     zip_codes: []

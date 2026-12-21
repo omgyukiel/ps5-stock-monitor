@@ -53,6 +53,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(c.retailers.target.poll_interval_seconds, 30)
         self.assertEqual(c.retailers.target.radius_miles, 50)
         self.assertEqual(c.retailers.bestbuy.poll_interval_seconds, 60)
+        self.assertFalse(c.retailers.bestbuy.headless)
         self.assertNotIn("00001", repr(c))
         self.assertNotIn("00002", repr(c))
 
@@ -65,6 +66,8 @@ class ConfigTests(unittest.TestCase):
             ("playstation", {"poll_interval_seconds": 59}),
             ("target", {"poll_interval_seconds": 29}),
             ("bestbuy", {"poll_interval_seconds": 59}),
+            ("bestbuy", {"headless": "true"}),
+            ("target", {"headless": True}),
             ("target", {"radius_miles": 25}),
             ("target", {"zip_codes": ["00001", "00001"]}),
             ("bestbuy", {"zip_codes": [12345]}),
@@ -131,6 +134,39 @@ class ConfigTests(unittest.TestCase):
                                          interval=40)[0].interval, 40)
         self.assertEqual(prepare_sources(config(), (Vendor.COSTCO,), ENV,
                                          interval_range=(24, 26))[0].interval_range, (24, 26))
+
+    def test_bestbuy_browser_mode_config_and_overrides(self):
+        c = config(bestbuy={"zip_codes": ["00001"], "headless": True})
+        with fake_playwright():
+            plan, = prepare_sources(c, (Vendor.BESTBUY,), {})
+            self.assertTrue(plan.headless)
+            plan, = prepare_sources(c, (Vendor.BESTBUY,), {}, headless=False)
+            self.assertFalse(plan.headless)
+            plan, = prepare_sources(config(bestbuy={"zip_codes": ["00001"]}),
+                                    (Vendor.BESTBUY,), {}, headless=True)
+            self.assertTrue(plan.headless)
+        with self.assertRaises(ConfigError):
+            prepare_sources(c, (Vendor.PLAYSTATION,), {}, headless=True)
+
+    def test_cli_headless_probe_and_headed_visual_override(self):
+        c = config(bestbuy={"zip_codes": ["00001"], "headless": True})
+        with (fake_playwright(),
+              patch("stock_monitor.cli.load_config", return_value=c),
+              patch("stock_monitor.cli.load_env", return_value={}),
+              patch("stock_monitor.cli.load_pushover_credentials") as credentials,
+              patch("stock_monitor.cli.run_source", new_callable=AsyncMock, return_value=0) as run,
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(main(["probe", "--vendor", "bestbuy", "--headless",
+                                   "--config", "private.yaml"]), 0)
+            self.assertTrue(run.await_args.args[0].headless)
+            self.assertEqual(main(["probe", "--vendor", "bestbuy", "--hold-open",
+                                   "--config", "private.yaml"]), 2)
+            self.assertEqual(run.await_count, 1)
+            self.assertEqual(main(["probe", "--vendor", "bestbuy", "--headed",
+                                   "--hold-open", "--config", "private.yaml"]), 0)
+            self.assertFalse(run.await_args.args[0].headless)
+            self.assertTrue(run.await_args.kwargs["hold_open"])
+        credentials.assert_not_called()
 
     def test_cli_all_enabled_and_priority_config(self):
         c = MonitorConfig.model_validate({"notifications": {"high_priority": True},
@@ -281,6 +317,11 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
         client.assert_called_once()
 
     async def test_bestbuy_contexts_are_independent_and_closed_on_cancellation(self):
+        for mode in (False, True):
+            with self.subTest(headless=mode):
+                await self.check_bestbuy_contexts(mode)
+
+    async def check_bestbuy_contexts(self, headless):
         contexts = [SimpleNamespace(close=AsyncMock()) for _ in range(2)]
         browser = SimpleNamespace(new_context=AsyncMock(side_effect=contexts), close=AsyncMock())
         started = asyncio.Event()
@@ -291,7 +332,7 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
             started.set()
             await asyncio.Event().wait()
 
-        plan = SourcePlan(Vendor.BESTBUY, 60, zip_codes=("00001", "00002"))
+        plan = SourcePlan(Vendor.BESTBUY, 60, zip_codes=("00001", "00002"), headless=headless)
         with (fake_playwright(browser) as manager,
               patch("stock_monitor.application.watch_bestbuy_regions", side_effect=watch),
               contextlib.redirect_stdout(io.StringIO())):
@@ -301,7 +342,7 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await task
         manager.__aenter__.return_value.firefox.launch.assert_awaited_once_with(
-            headless=False, firefox_user_prefs={"permissions.default.geo": 2},
+            headless=headless, firefox_user_prefs={"permissions.default.geo": 2},
         )
         self.assertEqual(browser.new_context.await_count, 2)
         self.assertEqual([a.zip_code for a in seen], ["00001", "00002"])
@@ -313,3 +354,11 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
             ctx.close.assert_awaited_once()
         browser.close.assert_awaited_once()
         manager.__aexit__.assert_awaited_once()
+
+    async def test_headless_launch_failure_does_not_retry_or_fallback(self):
+        plan = SourcePlan(Vendor.BESTBUY, 60, zip_codes=("00001",), headless=True)
+        with fake_playwright() as manager, contextlib.redirect_stdout(io.StringIO()):
+            launch = manager.__aenter__.return_value.firefox.launch
+            launch.side_effect = sys.modules["playwright.async_api"].Error("Browser denied")
+            self.assertEqual(await run_bestbuy(plan, None), 1)
+            launch.assert_awaited_once_with(headless=True, firefox_user_prefs={"permissions.default.geo": 2})

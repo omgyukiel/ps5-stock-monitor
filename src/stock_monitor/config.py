@@ -74,6 +74,7 @@ class TargetSettings(RegionalSettings):
 
 class BestBuySettings(RegionalSettings):
     poll_interval_seconds: StrictInt = 60
+    headless: StrictBool = False
 
     @field_validator("poll_interval_seconds")
     @classmethod

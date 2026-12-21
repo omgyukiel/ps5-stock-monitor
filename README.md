@@ -78,10 +78,20 @@ Probe a vendor once without sending stock alerts:
 uv run --locked stock-monitor probe --vendor costco
 uv run --locked stock-monitor probe --vendor playstation
 uv run --locked stock-monitor probe --vendor target
-uv run --locked --extra browser stock-monitor probe --vendor bestbuy --hold-open
+uv run --locked --extra browser stock-monitor probe --vendor bestbuy --headed --hold-open
 ```
 
-`--hold-open` keeps Firefox open for visual inspection. Remain signed out. If a source fails, inspect its diagnostic before restarting; access restrictions and throttling stop that vendor without automatic retries. A Best Buy failure stops all its regions; other vendors continue. A Pushover delivery failure stops the entire monitor.
+`--headed --hold-open` keeps Firefox open for visual inspection. Remain signed out. If a source fails, inspect its diagnostic before restarting; access restrictions and throttling stop that vendor without automatic retries. A Best Buy failure stops all its regions; other vendors continue. A Pushover delivery failure stops the entire monitor.
+
+### Headless Best Buy (optional)
+
+Test headless Firefox with a notification-free regional probe:
+
+```bash
+uv run --locked --extra browser stock-monitor probe --vendor bestbuy --headless
+```
+
+After verifying store selection and stock signals, set `headless: true` under `retailers.bestbuy` in your private YAML, or use `watch --headless`. Headed mode remains the default; `--headed` overrides the setting for debugging. Headless mode is not yet live-validated. Stop on access restrictions or throttling; do not switch modes to work around them.
 
 ## Alerts
 
@@ -98,4 +108,4 @@ uv run --locked stock-monitor --help
 
 Tests are offline. See [architecture](docs/design.md) for the runtime and failure contracts.
 
-For a VPS, clone the repository, install dependencies, securely transfer the two private config files and validate notifications and probes before starting. HTTP-only monitoring does not require a display; Best Buy requires headed Firefox and a working graphical display. VPS deployment is not yet validated. Use a persistent terminal or service manager without automatic restarts after source denial or throttling. Respect retailer access restrictions and request limits.
+For a VPS, clone the repository, install dependencies, securely transfer the two private config files and validate notifications and probes before starting. HTTP-only monitoring does not require a display; Best Buy requires Firefox; headed mode needs a working graphical display, while optional headless mode does not. Live headless monitoring and VPS deployment are not yet validated. Use a persistent terminal or service manager without automatic restarts after source denial or throttling. Respect retailer access restrictions and request limits.

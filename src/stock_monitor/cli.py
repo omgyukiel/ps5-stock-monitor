@@ -52,6 +52,11 @@ def build_parser():
                              required=action == "probe", help="Repeat for multiple watch vendors")
         command.add_argument("--config", type=Path, default=None)
         command.add_argument("--env-file", type=Path, default=Path(".env"))
+        browser_mode = command.add_mutually_exclusive_group()
+        browser_mode.add_argument("--headless", dest="headless", action="store_const", const=True,
+                                  default=None, help="Run Best Buy Firefox without visible windows")
+        browser_mode.add_argument("--headed", dest="headless", action="store_const", const=False,
+                                  help="Show Best Buy Firefox windows for debugging")
         cadence = command.add_mutually_exclusive_group()
         cadence.add_argument("--interval", type=int)
         if action == "watch":
@@ -79,6 +84,8 @@ def check_config(path):
         cadence = source.poll_interval_seconds
         label = f"{cadence[0]}–{cadence[1]}s (random)" if isinstance(cadence, tuple) else f"{cadence}s"
         extra = f"; {len(source.zip_codes)} ZIPs (values hidden)" if isinstance(source, RegionalSettings) else ""
+        if vendor is Vendor.BESTBUY:
+            extra += "; Firefox " + ("headless" if source.headless else "headed")
         print(f"{vendor.value}: {'enabled' if source.enabled else 'disabled'}; {label}{extra}")
     print("Configuration valid. No credentials or live inventory checked.")
     return 0
@@ -107,7 +114,9 @@ def main(argv=None):
         plans = prepare_sources(config, vendors, load_env(args.env_file), watch=watch,
             interval=args.interval,
             interval_range=tuple(requested_range) if requested_range else None,
-            page_only=getattr(args, "page_only", False))
+            page_only=getattr(args, "page_only", False), headless=args.headless)
+        if hold_open and plans[0].headless:
+            raise ConfigError("--hold-open requires headed Firefox; use --headed.")
         if watch:
             credentials = load_pushover_credentials(args.env_file)
             high_priority = args.high_priority or config.notifications.high_priority

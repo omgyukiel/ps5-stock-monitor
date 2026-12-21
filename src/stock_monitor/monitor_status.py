@@ -40,7 +40,8 @@ class MonitorStatus:
                 "id": plan.vendor.value,
                 "name": NAMES[plan.vendor],
                 "url": LISTINGS[plan.vendor].url,
-                "transport": "Firefox" if plan.vendor is Vendor.BESTBUY else "HTTPX",
+                "transport": (("Firefox (headless)" if plan.headless else "Firefox")
+                              if plan.vendor is Vendor.BESTBUY else "HTTPX"),
                 "cadence": cadence,
                 "state": "starting",
                 "regions": {

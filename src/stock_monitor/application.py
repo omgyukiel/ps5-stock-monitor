@@ -34,13 +34,14 @@ class SourcePlan:
     key: str = field(default="", repr=False)
     visitor_id: str = field(default="", repr=False)
     page_only: bool = False
+    headless: bool = False
 
 
 def prepare_sources(
     config: MonitorConfig, vendors: tuple[Vendor, ...], env: dict[str, str], *,
     interval: int | None = None,
     interval_range: tuple[int, int] | None = None, page_only: bool = False,
-    watch: bool = True,
+    watch: bool = True, headless: bool | None = None,
 ) -> tuple[SourcePlan, ...]:
     """Validate every selected source before opening any network client."""
     if not vendors or len(set(vendors)) != len(vendors):
@@ -53,6 +54,8 @@ def prepare_sources(
         raise ConfigError("Use either a fixed interval or an interval range.")
     if page_only and (watch or vendors != (Vendor.BESTBUY,)):
         raise ConfigError("Page-only mode applies only to a Best Buy probe.")
+    if headless is not None and Vendor.BESTBUY not in vendors:
+        raise ConfigError("Browser mode applies only to Best Buy.")
     plans = []
     for vendor in vendors:
         settings = config.retailers.source(vendor)
@@ -80,6 +83,7 @@ def prepare_sources(
             fields["key"] = required_env(env, "TARGET_INVENTORY_KEY")
             fields["visitor_id"] = required_env(env, "TARGET_INVENTORY_VISITOR_ID")
         elif vendor is Vendor.BESTBUY:
+            fields["headless"] = settings.headless if headless is None else headless
             try:
                 from playwright.async_api import async_playwright  # noqa: F401
             except ImportError:
@@ -233,14 +237,18 @@ async def run_source(plan: SourcePlan, notifier=None, *, high_priority=False, ho
 
 async def run_bestbuy(plan: SourcePlan, notifier, *, high_priority=False, hold_open=False,
                       monitor: MonitorStatus | None = None) -> int:
+    if hold_open and plan.headless:
+        raise ConfigError("--hold-open requires headed Firefox; use --headed.")
     from playwright.async_api import Error, async_playwright
 
     try:
         async with async_playwright() as playwright, AsyncExitStack() as stack:
             # Location is chosen through the explicit ZIP form. Decline device
             # location requests in the temporary browser; do not spoof a location.
+            mode = "headless" if plan.headless else "headed"
+            print(f"Best Buy: launching Firefox ({mode}).", flush=True)
             browser = await playwright.firefox.launch(
-                headless=False, firefox_user_prefs={"permissions.default.geo": 2},
+                headless=plan.headless, firefox_user_prefs={"permissions.default.geo": 2},
             )
             stack.push_async_callback(browser.close)
             if plan.page_only:
