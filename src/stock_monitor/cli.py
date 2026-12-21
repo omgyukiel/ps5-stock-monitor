@@ -10,14 +10,11 @@ import httpx
 
 from .adapters.bestbuy_browser import BestBuyBrowserAdapter
 from .bestbuy_browser_watch import BestBuyRegionalBrowserAdapter, watch_bestbuy_regions
-from .adapters.costco import CostcoAdapter, CostcoProbeResult
-from .adapters.costco_browser import CostcoBrowserAdapter, ZipSelection, ready
 from .adapters.costco_inventory import CostcoInventoryAdapter
 from .adapters.playstation import PlayStationAdapter, ProbeStatus
 from .adapters.playstation_inventory import PlayStationInventoryAdapter
 from .adapters.target_inventory import TargetInventoryAdapter
 from .config import ConfigError, load_bestbuy_browser_stores, load_config, load_costco_inventory_client_id, load_pushover_credentials, load_target_inventory_settings
-from .costco_watch import CostcoRegionMonitor, watch_costco, watch_costco_regions
 from .costco_inventory_watch import validate_inventory_interval_range, watch_costco_inventory
 from .models import Vendor
 from .notifications import DeliveryStatus, PushoverClient, PushoverMessage
@@ -84,15 +81,6 @@ def build_parser() -> argparse.ArgumentParser:
             ps_inventory.add_argument("--config", type=Path, default=None)
             ps_inventory.add_argument("--env-file", type=Path, default=Path(".env"))
             ps_inventory.add_argument("--high-priority", action="store_true")
-    costco_probe = sub.add_parser("probe-costco", help="One experimental Costco bundle request; no alerts")
-    costco_probe.add_argument("--acknowledge-site-terms", action="store_true")
-    costco_probe.add_argument("--config", type=Path, default=Path("config/monitor.local.yaml"))
-    costco_watch = sub.add_parser("watch-costco", help="Foreground possible-delivery-restock alerts")
-    costco_watch.add_argument("--acknowledge-site-terms", action="store_true")
-    costco_watch.add_argument("--config", type=Path, default=Path("config/monitor.local.yaml"))
-    add_interval_argument(costco_watch, Vendor.COSTCO)
-    costco_watch.add_argument("--env-file", type=Path, default=Path(".env"))
-    costco_watch.add_argument("--high-priority", action="store_true")
     for command, help_text in (
         ("probe-costco-inventory", "Check the experimental JSON inventory signal once; no alerts"),
         ("watch-costco-inventory", "Watch the experimental JSON inventory signal and send stock alerts"),
@@ -138,28 +126,6 @@ def build_parser() -> argparse.ArgumentParser:
         target.add_argument("--config", type=Path, default=None)
         if command.startswith("watch"):
             target.add_argument("--high-priority", action="store_true")
-    for command, help_text in (
-        ("probe-costco-browser", "Render a signed-out Costco page and check one selected delivery region"),
-        ("watch-costco-browser", "Watch one user-selected Costco delivery region in a dedicated browser"),
-    ):
-        browser = sub.add_parser(command, help=help_text)
-        browser.add_argument("--acknowledge-site-terms", action="store_true")
-        browser.add_argument("--config", type=Path, default=Path("config/monitor.local.yaml"))
-        region_selection = browser.add_mutually_exclusive_group()
-        region_selection.add_argument("--region", type=int, default=1,
-                                      help="1-based index in the private ZIP list (default: 1)")
-        modes = browser.add_mutually_exclusive_group()
-        modes.add_argument("--auto-zip", action="store_true",
-                             help="Try the normal public ZIP form; fall back to manual selection")
-        if command.startswith("probe"):
-            modes.add_argument("--initial-only", action="store_true",
-                               help="Observe initial page for up to 15 seconds; do not select a ZIP or reload")
-        if command.startswith("watch"):
-            region_selection.add_argument("--all-regions", action="store_true",
-                                          help="One isolated context per configured ZIP, serial checks")
-            add_interval_argument(browser, Vendor.COSTCO)
-            browser.add_argument("--env-file", type=Path, default=Path(".env"))
-            browser.add_argument("--high-priority", action="store_true")
     return parser
 
 
@@ -279,42 +245,6 @@ async def run_playstation_watch(args: argparse.Namespace, *, inventory: bool = F
             PlayStationAdapter(retailer_http), PushoverClient(push_http, credentials),
             interval_seconds=interval, high_priority=args.high_priority,
         )
-
-
-async def run_costco(args: argparse.Namespace, *, watch: bool) -> int:
-    if not args.acknowledge_site_terms:
-        print("Costco restricts automated monitoring; --acknowledge-site-terms is required.")
-        return 2
-    if watch and not valid_interval_override(Vendor.COSTCO, args.interval):
-        return 2
-    try:
-        config = load_config(args.config)
-        interval = config.poll_interval(Vendor.COSTCO, args.interval) if watch else None
-        credentials = load_pushover_credentials(args.env_file) if watch else None
-    except ConfigError as exc:
-        print(f"Configuration error: {exc}")
-        return 2
-    for name in ("httpx", "httpcore"):
-        logging.getLogger(name).setLevel(logging.CRITICAL)
-    async with httpx.AsyncClient(follow_redirects=False) as retailer_http:
-        adapter = CostcoAdapter(retailer_http, config.locations.zip_codes)
-        if watch:
-            print("Experimental Costco bundle watcher. Delivery clues only; no ZIPs sent. "
-                  f"Interval: {interval}s after completion. Press Ctrl+C to stop.", flush=True)
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False
-            ) as push_http:
-                return await watch_costco(
-                    adapter, PushoverClient(push_http, credentials),
-                    interval_seconds=interval, high_priority=args.high_priority,
-                )
-        result = await adapter.probe()
-
-    print_costco_diagnostic(result)
-    if result.status is not ProbeStatus.PARSED:
-        print("Stopped after one attempt; no retry or alternate endpoint.")
-        return 1
-    return 0
 
 
 async def run_costco_inventory(args: argparse.Namespace, *, watch: bool) -> int:
@@ -443,42 +373,6 @@ async def run_target_inventory(args: argparse.Namespace, *, watch: bool) -> int:
     return 0
 
 
-def print_costco_diagnostic(result: CostcoProbeResult, *, browser: bool = False) -> None:
-    source = "rendered browser" if browser else "public"
-    print(f"Costco {source} bundle listing diagnostic (no stock alert).")
-    print(f"Request result: {result.status.value}")
-    if result.http_status is not None:
-        print(f"HTTP status: {result.http_status}")
-    print(f"Product page identity matched: {result.observation.correct_product is True}")
-    print(f"How-to-get-it product section matched: {result.product_section_matched}")
-    print(f"Delivery clue: {result.delivery_clue.value}")
-    print(f"Delivery context present: {result.delivery_context_seen}")
-    print(f"Delivery ZIP control found: {result.delivery_zip_control_seen}")
-    print(f"Standard-delivery tile status found: {result.delivery_tile_status_seen}")
-    print(f"Delivery out-of-stock banner found: {result.delivery_unavailable_banner_seen}")
-    print(f"Shipping availability lookup error found: {result.delivery_lookup_error_seen}")
-    if browser:
-        statuses = ", ".join(map(str, result.browser_fetch_error_statuses)) or "none observed"
-        print(f"First-party browser fetch/XHR error statuses: {statuses} (endpoint not identified)")
-        print(f"First-party fetch/XHR responses observed: {result.browser_fetch_response_count}")
-        print(f"First-party fetch/XHR 429 responses observed: {result.browser_throttle_count}")
-        if result.browser_first_throttle_elapsed is not None:
-            print(f"First 429 received: +{result.browser_first_throttle_elapsed:.2f}s after navigation start "
-                  f"(phase: {result.browser_first_throttle_phase})")
-        if result.browser_throttle_count or result.http_status == 429:
-            cooldown = (f"{result.browser_retry_after_seconds} seconds"
-                        if result.browser_retry_after_seconds is not None else "not specified or unparseable")
-            print(f"Retry-After cooldown: {cooldown}; no automatic retry.")
-    print(f"Displayed ZIP match: {result.location_match.value}")
-    print(f"Warehouse context present (ignored for shipping): {result.warehouse_status_seen}")
-    print(f"Cart control within product section: {result.cart_control_seen}")
-    print(f"Listing page signal: {result.page_signal.value}")
-    if browser:
-        print("No ZIP values printed or delivery guarantee. Displayed region may be unverified.")
-    else:
-        print("Configured ZIPs were not sent or printed. No delivery guarantee or notification.")
-
-
 async def probe_bestbuy_browser(confirmed: bool, hold_open: bool = False) -> int:
     if not confirmed:
         print("Established permission is required; use --confirm-permitted-access only if authorized.")
@@ -566,120 +460,6 @@ async def run_bestbuy_regions(args: argparse.Namespace, *, watch: bool) -> int:
         return 1
 
 
-async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
-    if not args.acknowledge_site_terms:
-        print("Costco restricts automated monitoring; --acknowledge-site-terms is required.")
-        return 2
-    if watch and not valid_interval_override(Vendor.COSTCO, args.interval):
-        return 2
-    all_regions = watch and args.all_regions
-    try:
-        config = load_config(args.config)
-        interval = config.poll_interval(Vendor.COSTCO, args.interval) if watch else None
-        if not 1 <= args.region <= len(config.locations.zip_codes):
-            print("Region number is outside the configured ZIP list.")
-            return 2
-        credentials = load_pushover_credentials(args.env_file) if watch else None
-    except ConfigError as exc:
-        print(f"Configuration error: {exc}")
-        return 2
-    indices = list(range(1, len(config.locations.zip_codes) + 1)) if all_regions else [args.region]
-    try:
-        from playwright.async_api import Error, async_playwright
-    except ImportError:
-        print("Install the optional browser extra: uv sync --locked --extra browser")
-        return 2
-
-    for name in ("httpx", "httpcore"):
-        logging.getLogger(name).setLevel(logging.CRITICAL)
-    try:
-        async with async_playwright() as playwright, AsyncExitStack() as stack:
-            browser = await playwright.chromium.launch(headless=False)
-            stack.push_async_callback(browser.close)
-            if watch:
-                push_http = await stack.enter_async_context(httpx.AsyncClient(
-                    timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False,
-                ))
-                notifier = PushoverClient(push_http, credentials)
-            regions = []
-            for index in indices:
-                if regions:
-                    print(f"Waiting {interval}s before opening Costco region #{index}.", flush=True)
-                    await asyncio.sleep(interval)
-                context = await browser.new_context(accept_downloads=False)
-                stack.push_async_callback(context.close)
-                page = await context.new_page()
-                adapter = CostcoBrowserAdapter(page, config.locations.zip_codes[index - 1])
-                failure = await adapter.open()
-                if failure is not None:
-                    print_costco_diagnostic(failure, browser=True)
-                    print("Stopped; no retry or alternate navigation.")
-                    return 1
-                if not watch and args.initial_only:
-                    print("Initial-load diagnostic: do not interact with the window. No ZIP selection or reload.", flush=True)
-                    result = await adapter.observe_initial()
-                    print_costco_diagnostic(result, browser=True)
-                    print("One initial navigation completed; no automatic retry or notification.")
-                    return int(result.status is not ProbeStatus.PARSED or result.delivery_lookup_error_seen
-                               or 429 in result.browser_fetch_error_statuses)
-                print(f"Costco region #{index}. Remain signed out; do not solve access challenges.",
-                      flush=True)
-                if args.auto_zip:
-                    selection = await adapter.select_zip()
-                    print(f"ZIP selection detail: {adapter.selection_diagnostic}", flush=True)
-                    if selection is ZipSelection.STOPPED:
-                        print_costco_diagnostic(await adapter.wait_for_delivery(attempts=1), browser=True)
-                        print("Automatic location selection stopped on unrecognized/blocked page.")
-                        return 1
-                    if selection is ZipSelection.ALREADY_MATCHED:
-                        print("Public page already matches the selected region.", flush=True)
-                    elif selection is ZipSelection.SUBMITTED:
-                        print("Submitted the normal delivery ZIP form; waiting for a match.", flush=True)
-                    else:
-                        adapter.begin_manual_selection()
-                        print("ZIP form unavailable or ambiguous; select this region manually.",
-                              flush=True)
-                else:
-                    adapter.begin_manual_selection()
-                    print(f"Select ZIP #{index} from your private config in the new Costco window.",
-                          flush=True)
-                print("Waiting up to two minutes for a matching standard-delivery indicator.", flush=True)
-                result = await adapter.wait_for_delivery()
-                print_costco_diagnostic(result, browser=True)
-                if not ready(result):
-                    if result.delivery_lookup_error_seen:
-                        print("Costco could not determine shipping availability; this is not out-of-stock evidence.")
-                    print("Matching delivery context not established; stopped.")
-                    return 1
-                if not watch:
-                    print("Rendered delivery evidence matched the selected region.")
-                    return 0
-                if not all_regions:
-                    adapter.prime(result)
-                    print(f"Experimental Costco browser watcher started. Interval: {interval}s after completion. "
-                          "Ctrl+C to stop.", flush=True)
-                    return await watch_costco(
-                        adapter, notifier, interval_seconds=interval,
-                        high_priority=args.high_priority, require_selected_region=True,
-                        zip_code=config.locations.zip_codes[index - 1],
-                    )
-                # Consume the first matching observation immediately, including
-                # any initial possible-restock before opening other contexts.
-                region = CostcoRegionMonitor(index, adapter, zip_code=config.locations.zip_codes[index - 1])
-                if not await region.consume(result, notifier, high_priority=args.high_priority):
-                    return 1
-                regions.append(region)
-            print(f"Costco watcher started for {len(regions)} isolated regions. "
-                  f"One reload every {interval}s after completion, round-robin. Ctrl+C to stop.",
-                  flush=True)
-            return await watch_costco_regions(
-                regions, notifier, interval_seconds=interval, high_priority=args.high_priority,
-            )
-    except Error:
-        print("Browser startup or navigation failed. Check the Chromium installation; no retry.")
-        return 1
-
-
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "check-config":
@@ -715,12 +495,6 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             print("Watcher stopped.")
             return 0
-    if args.command in {"probe-costco", "watch-costco"}:
-        try:
-            return asyncio.run(run_costco(args, watch=args.command == "watch-costco"))
-        except KeyboardInterrupt:
-            print("Watcher stopped.")
-            return 0
     if args.command in {"probe-costco-inventory", "watch-costco-inventory"}:
         try:
             return asyncio.run(run_costco_inventory(args, watch=args.command == "watch-costco-inventory"))
@@ -734,12 +508,6 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(run_target_inventory(args, watch=args.command == "watch-target-inventory"))
         except KeyboardInterrupt:
             print("Target watcher stopped.")
-            return 0
-    if args.command in {"probe-costco-browser", "watch-costco-browser"}:
-        try:
-            return asyncio.run(run_costco_browser(args, watch=args.command == "watch-costco-browser"))
-        except KeyboardInterrupt:
-            print("Browser watcher stopped.")
             return 0
     if args.command == "simulate":
         run_simulation()

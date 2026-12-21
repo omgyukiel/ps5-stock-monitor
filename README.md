@@ -146,24 +146,6 @@ capped by the requested limit of 20. This experimental rule deliberately does no
 verified pickup eligibility, price or checkout availability. Malformed or duplicate locations, product identity
 mismatches, redirects, HTTP failures, access restrictions and throttling stop without retries. No shipping monitoring.
 
-## Experimental Costco bundle diagnostic and watcher
-
-Costco is shipping-only for this project. [Costco's site terms](https://www.costco.com/f/-/terms-and-conditions-of-use) restrict automated data gathering and software interaction without prior written consent. As with the PlayStation prototype, the explicit acknowledgment reflects awareness of the restriction, not retailer permission. Do not bypass blocks or rate limits.
-
-```sh
-uv run --locked stock-monitor probe-costco --acknowledge-site-terms
-```
-
-This makes one GET to item 1792105's pinned public product URL, using the same bounded HTTPX transport as PlayStation Direct. It checks the bundle title, item number, and the "How To Get It" section. A standard-delivery tile or ZIP-associated delivery status is separate from warehouse and same-day inventory. The parser accepts displayed ZIP and ZIP+4 controls, including links, and the explicit delivery-out-of-stock banner. A standard-delivery status without a ZIP is only a listing-level clue; warehouse-only and same-day-only availability, loading states, and conflicting evidence cannot generate a shipping-restock alert. A displayed ZIP is compared against the ignored local configuration without sending or showing any configured ZIP. An unrelated displayed region may generate a clearly labeled advisory, not a claim of availability in the configured regions.
-
-The first live HTTPX diagnostic returned HTTP 200, matching product identity and purchase section, but no delivery clue. The user's rendered browser page displayed a ZIP+4, distinct standard-delivery/warehouse/same-day tiles, and a specific delivery-unavailable banner. The user also verified that ZIP selection works signed out. The parser now covers these observed UI patterns with synthetic markup; raw HTML may still omit them if Costco loads shipping state dynamically or requires normal ZIP selection. The updated probe prints individual marker flags without revealing the ZIP. If HTTPX omits all delivery markers, it has not established useful shipping visibility; investigate a normal signed-out browser rendering with user-selected ZIP before relying on the watcher. If the probe has a recognized delivery clue, the following optional watcher is available:
-
-```sh
-uv run --locked stock-monitor watch-costco --acknowledge-site-terms
-```
-
-Uses the existing Pushover credentials and private local YAML. The same foreground loop and deduplication rules apply to both retailers. Run each watcher in a separate terminal. One request per check, default interval 60 seconds after completion (minimum 30); `--interval 120` reduces traffic. An explicit negative delivery indicator re-arms an alert; a missing delivery section alone does not. If Costco returns 403, 429, redirects, or another unexpected HTTP response, stop rather than trying alternate identities or endpoints. No verified shipping alerts or warehouse pickup alerts are produced.
-
 ## Costco JSON inventory adapter (experimental)
 
 This is the intended primary Costco adapter for future deployment **if permitted live validation succeeds**. It
@@ -237,65 +219,6 @@ not demonstrate national inventory, ZIP-specific availability, guarantee of deli
 any particular account. The client ID's scope, lifetime, endpoint schema and the relationship between the reported
 boolean and actual orderability must be verified before making this the deployment default. Tests use synthetic JSON
 and HTTPX MockTransport, not live traffic.
-
-## Costco rendered-browser fallback (experimental)
-
-The follow-up live HTTPX diagnostic identified the item and purchase section but found **none** of the delivery-specific controls, tile status, or banner. No default delivery ZIP was visible; do not assume the request targets Southern California or any other location. The user verified that Costco's normal ZIP-selection UI works signed out. A rendered public page is therefore our next experiment, rather than guessing location cookies or undocumented endpoints.
-
-Install the optional, locked Playwright dependency and its Chromium browser on the machine running the monitor:
-
-```sh
-uv sync --locked --extra browser
-uv run --locked --extra browser playwright install chromium
-```
-
-Then launch a visible, fresh browser and manually choose the first ZIP in the private local configuration:
-
-```sh
-uv run --locked --extra browser stock-monitor probe-costco-browser --acknowledge-site-terms --region 1
-```
-
-Select the delivery ZIP using Costco's normal public UI; stay signed out. The program waits up to two minutes on the local rendered DOM for the requested region and explicit standard-delivery availability/unavailability. It prints a diagnostic without printing ZIP values, then closes its dedicated browser. If the page is blocked, redirects away from the item, or never establishes matching delivery context, it stops. Do not solve anti-bot challenges or sign in within this experimental context.
-
-After a successful probe, the foreground watcher is:
-
-```sh
-uv run --locked --extra browser stock-monitor watch-costco-browser --acknowledge-site-terms --region 1
-```
-
-Select the same region once when the new browser opens. The watcher reuses that anonymous context and reloads the pinned product page after each interval (default 60 seconds, minimum 30, after completion). The first successful setup snapshot is reused rather than immediately reloading. Normal browser navigation generates subresource requests, unlike a single HTTPX GET. Each later check waits up to about 15 seconds for delivery rendering, and stops on failed navigation, lost region or unresolved status. The existing page parser and Pushover advisory loop are reused; no guaranteed delivery or checkout automation. Region indices are one-based; the command above selects one region. See the all-region mode below. A browser navigation can display location to Costco as part of normal site interaction, unlike the anonymous HTTPX diagnostic. Browser state is not persisted, and no user's saved login profile, account cookie export or credentials are used. Site terms and opt-in requirements remain unchanged.
-
-The project owner has now validated the browser diagnostic and initial foreground watcher on Windows: HTTP 200, matched bundle and configured delivery region, and an explicit unavailable standard-delivery indicator. This was prior to the refined distinction between genuine out-of-stock and a shipping-lookup failure. The parser and watcher remain synthetic-tested for positive restocks; a live positive Pushover alert has not yet been observed. An access block is a stop condition, not a reason to evade it.
-
-### Automatic ZIP selection and all-region Costco browser monitoring
-
-The signed-out ZIP change dialog was inspected on the live public listing. Costco exposes a named “Change Delivery Location” dialog containing a textbox with the associated label “ZIP Code” (not a placeholder) and a “Change Delivery Location” submit button. The auto-selector prefers the exact accessible Change ZIP Code button or the accessible delivery ZIP button within the main landmark, then the unique visible change label, then the unique ZIP label scoped to the How To Get It purchase card or an unambiguous ZIP link/button. Both form controls must be unique within the visible named dialog, and the input must retain the configured value before submission. It uses the normal form only once; if controls are missing/ambiguous it asks the user to complete the usual form instead. The sanitized ZIP-selection detail reports the selected locator or failure stage and candidate counts, never the actual ZIP. It never signs in, retries the submission, or bypasses a challenge. The resulting displayed ZIP and unambiguous standard-delivery clue must independently match the intended region before watching.
-
-Test one region first:
-
-```sh
-uv run --locked --extra browser stock-monitor probe-costco-browser --acknowledge-site-terms --region 1 --auto-zip
-```
-
-After the automatic diagnostic succeeds, stop the previous Costco watcher to avoid duplicate traffic, then launch all private configured ZIP regions in one process:
-
-```sh
-uv run --locked --extra browser stock-monitor watch-costco-browser --acknowledge-site-terms --all-regions --auto-zip
-```
-
-This creates a single Chromium process with an independent non-persistent browser context per region. Startup is serial, with a minimum delay between opening contexts, and sends any initial possible-restock immediately. Subsequent reloads are serialized round-robin: default 60 seconds **between all Costco reloads**, meaning three regions each get a check about every three minutes plus rendering time. Opting into 30 seconds gives about 90 seconds per region plus rendering time; it is not three concurrent reloads. Increase `--interval` to reduce traffic. Each region has its own in-memory episode state, and alert titles include the selected ZIP (sent to your configured Pushover account; never committed to Git). The process stops on failed navigation, lost delivery context, or a Pushover failure; other contexts aren't rotated in as a workaround for access blocks. Manual one-region mode remains available by omitting the new flags. The owner confirmed the one-region automatic ZIP diagnostic worked on Windows. Multi-context operation and a live positive stock event still require end-to-end verification.
-
-### Shipping lookup failures
-
-A yellow message stating Costco cannot determine shipping availability is **unknown**, not a confirmed negative inventory observation; bare “Unavailable” alone is likewise insufficient. The browser diagnostic reports the explicit lookup-error banner and any observed first-party fetch/XHR HTTP error status codes (403, 429, or selected 5xx), without recording endpoint URLs, request or response bodies, or raw headers. These aggregate codes cannot identify the inventory endpoint or prove bot detection. The rendering wait observes the existing DOM without issuing extra requests; persistent errors stop the watcher, and it stops immediately on first-party 429 or a lookup error accompanied by first-party 403. Do not use another identity, stealth or challenge solving to circumvent an access restriction. A normal signed-out browser and the Playwright window may show different states; compare the same ZIP and manual vs automatic selection to investigate the source of that difference.
-
-For troubleshooting, the initial-navigation-only diagnostic observes the existing DOM and ordinary first-party fetch/XHR responses for up to about 15 seconds following the one initial navigation, without interacting with the ZIP form or reloading. Use only when permitted and after any rate-limit cooldown, not as an automated retry:
-
-```sh
-uv run --locked --extra browser stock-monitor probe-costco-browser --acknowledge-site-terms --initial-only
-```
-
-Do not interact with the opened window. The output includes first-party response and 429 counts, the elapsed time and program phase when the first 429 was received, and a sanitized `Retry-After` delay if supplied. If the first 429 precedes all ZIP interaction, ZIP submission cannot have caused that particular response. These observations cannot establish the retailer's classification rule or which service returned the failure. No request endpoint, private ZIP, cookie, raw header, response body, browser fingerprint modification or replay is used or logged. A 429 ends the observation immediately; the diagnostic never schedules a retry.
 
 ## Best Buy Firefox feasibility diagnostic (optional)
 

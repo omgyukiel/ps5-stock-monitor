@@ -1,10 +1,10 @@
 """Experimental Costco inventory signal; no location or checkout guarantees."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import StrEnum
 
 import httpx
 
-from ..costco_sample_analysis import SampleReason, SampleSignal, analyze_sample
 from ..models import Availability, Vendor
 from ..policy import LISTINGS
 from .inventory_json import fetch_inventory_json
@@ -15,6 +15,54 @@ LISTING = LISTINGS[Vendor.COSTCO]
 INVENTORY_URL = "https://www.costco.com/AjaxSCInventoryUpdate"
 WAREHOUSE_NO = "847"
 MAX_JSON_BYTES = 64 * 1024
+
+
+class SampleSignal(StrEnum):
+    REPORTED_AVAILABLE = "reported_available"
+    REPORTED_UNAVAILABLE = "reported_unavailable"
+    UNKNOWN = "unknown"
+
+
+class SampleReason(StrEnum):
+    REPORTED_BOOLEAN_ONLY = "reported_boolean_only"
+    UNRECOGNIZED_SHAPE = "unrecognized_shape"
+    WRONG_ITEM = "wrong_item"
+    ERROR_OR_MISSING_ERROR_FIELD = "error_or_missing_error_field"
+    UNVALIDATED_FLAGS = "unvalidated_flags"
+    INVALID_BOOLEAN = "invalid_boolean"
+
+
+@dataclass(frozen=True)
+class SampleAnalysis:
+    signal: SampleSignal
+    reason: SampleReason
+    location_verified: bool = field(default=False, init=False)
+    standard_delivery_verified: bool = field(default=False, init=False)
+
+
+def analyze_sample(
+    payload: object, *, expected_item: str = LISTINGS[Vendor.COSTCO].product_id,
+) -> SampleAnalysis:
+    """Validate the observed inventory response schema without inferring fulfillment.
+
+    Do not infer documented meanings from the undocumented flags. A changed
+    flag is outside the two observed cases and is treated as unknown. Numeric
+    internal identifiers, including fulfillment-center identifiers, are not
+    retained or interpreted as location evidence.
+    """
+    if not isinstance(payload, dict) or payload.get("viewTaskName") != "AjaxActionResponse":
+        return SampleAnalysis(SampleSignal.UNKNOWN, SampleReason.UNRECOGNIZED_SHAPE)
+    if payload.get("itemNumber") != expected_item:
+        return SampleAnalysis(SampleSignal.UNKNOWN, SampleReason.WRONG_ITEM)
+    if not isinstance(payload.get("errorParam"), dict) or payload["errorParam"]:
+        return SampleAnalysis(SampleSignal.UNKNOWN, SampleReason.ERROR_OR_MISSING_ERROR_FIELD)
+    if payload.get("backorderType") != "0" or payload.get("inventoryFlag") != "0":
+        return SampleAnalysis(SampleSignal.UNKNOWN, SampleReason.UNVALIDATED_FLAGS)
+    availability = payload.get("isAvailable")
+    if type(availability) is not bool:
+        return SampleAnalysis(SampleSignal.UNKNOWN, SampleReason.INVALID_BOOLEAN)
+    signal = SampleSignal.REPORTED_AVAILABLE if availability else SampleSignal.REPORTED_UNAVAILABLE
+    return SampleAnalysis(signal, SampleReason.REPORTED_BOOLEAN_ONLY)
 
 
 @dataclass(frozen=True)

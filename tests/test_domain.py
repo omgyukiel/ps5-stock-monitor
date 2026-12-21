@@ -77,8 +77,6 @@ class ConfigTests(unittest.TestCase):
         config = MonitorConfig.model_validate(data)
         credentials = PushoverCredentials(app_token="test-app", user_key="test-user")
         for command, watcher, expected, extra in (
-            ("watch-costco", "watch_costco", 30, []),
-            ("watch-costco", "watch_costco", 45, ["--interval", "45"]),
             ("watch-playstation", "watch_playstation", 90, []),
             ("watch-playstation", "watch_playstation", 120, ["--interval", "120"]),
         ):

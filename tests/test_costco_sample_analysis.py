@@ -2,7 +2,7 @@
 
 import unittest
 
-from stock_monitor.costco_sample_analysis import SampleReason, SampleSignal, analyze_sample
+from stock_monitor.adapters.costco_inventory import SampleReason, SampleSignal, analyze_sample
 
 
 PS5 = "1792105"
