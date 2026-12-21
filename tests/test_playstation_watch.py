@@ -8,7 +8,7 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from stock_monitor.adapters.playstation import PageSignal, PlayStationAdapter, parse_listing
+from stock_monitor.adapters.playstation import LISTING, PageSignal, PlayStationAdapter, parse_listing
 from stock_monitor.cli import main
 from stock_monitor.config import PushoverCredentials
 from stock_monitor.models import Availability
@@ -101,8 +101,8 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages), 2)
         self.assertEqual(sleep.await_count, 6)
         sleep.assert_awaited_with(60)
-        self.assertIn("possible", messages[0]["title"][0].lower())
-        self.assertIn("verify", messages[0]["message"][0].lower())
+        self.assertEqual(messages[0]["title"], ["PlayStation Direct"])
+        self.assertEqual(messages[0]["message"], [f"{LISTING.url}\nStatus updated to: possible restock"])
         self.assertEqual(messages[0]["priority"], ["0"])
         self.assertIn("accepted by Pushover", output)
 

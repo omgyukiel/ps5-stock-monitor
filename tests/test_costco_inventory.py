@@ -13,7 +13,7 @@ from urllib.parse import parse_qs
 import httpx
 
 from stock_monitor.adapters.costco_inventory import (
-    INVENTORY_URL, MAX_JSON_BYTES, CostcoInventoryAdapter,
+    INVENTORY_URL, LISTING, MAX_JSON_BYTES, CostcoInventoryAdapter,
 )
 from stock_monitor.adapters.public_page import PageSignal, ProbeStatus
 from stock_monitor.cli import main
@@ -174,8 +174,8 @@ class InventoryWatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages), 2)
         self.assertEqual(sleep.await_count, 5)
         sleep.assert_awaited_with(30)
-        self.assertIn("in stock", messages[0]["title"][0])
-        self.assertIn("Verify delivery", messages[0]["message"][0])
+        self.assertEqual(messages[0]["title"], ["Costco"])
+        self.assertEqual(messages[0]["message"], [f"{LISTING.url}\nStatus updated to: in_stock (isAvailable=true)"])
         self.assertEqual(messages[0]["priority"], ["1"])
 
     async def test_failure_stops_without_notification_or_retry(self):

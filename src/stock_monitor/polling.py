@@ -7,7 +7,7 @@ MIN_INTERVAL_SECONDS = {
     Vendor.COSTCO: 30,
     Vendor.PLAYSTATION: 60,
     Vendor.BESTBUY: 60,
-    Vendor.TARGET: 60,
+    Vendor.TARGET: 30,
 }
 
 

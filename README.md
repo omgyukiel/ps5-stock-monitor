@@ -9,7 +9,7 @@ A Python inventory monitor for new PS5 Slim disc consoles and approved bundles, 
 | Costco | Yes | No | [1792105](https://www.costco.com/p/-/Sony-Playstation-5-Slim-Disc-Console-and-DualSense-Controller-Bundle/1792105) |
 | PlayStation Direct | Yes | No | [PS5 Console 1 TB](https://direct.playstation.com/en-us/buy-consoles/playstation5-console-1-tb) |
 | Best Buy | Yes | Yes | [6646419](https://www.bestbuy.com/product/playstation-5-slim-console-1tb/JXHQ37TYLC/sku/6646419) |
-| Target | Yes | Yes | [90188801](https://www.target.com/p/playstation-5-console-slim/-/A-90188801) |
+| Target | No | Yes | [90188801](https://www.target.com/p/playstation-5-console-slim/-/A-90188801) |
 
 Shipping is preferred. Best Buy and Target alerts must identify first-party sellers and new disc consoles; the price ceiling is verified console MSRP plus $100 USD (before tax). Costco and PlayStation Direct use the specified official listings. Any missing or ambiguous seller, condition, or required price evidence must not produce a purchase alert.
 
@@ -41,9 +41,15 @@ retailers:
   # Keep all other existing retailer entries.
 ```
 
-Existing configs with no interval field retain the 60-second default. The minimum is 30 seconds for Costco and 60 seconds for PlayStation Direct, Best Buy and Target. An explicit `--interval` overrides the YAML for that run and respects the same minimum. Best Buy and Target settings are validated but their live watchers are not implemented yet. Costco intervals apply across all regions combined, not independently per ZIP. The test suite is offline and uses synthetic inputs. The application package and its locked dependencies are separate from the standalone feasibility probe. See [system design](docs/design.md) for the eligibility contract.
+Existing configs with no interval field retain the 60-second default. The minimum is 30 seconds for Costco and Target, and 60 seconds for PlayStation Direct and Best Buy. An explicit `--interval` overrides the YAML for that run and respects the same minimum. Best Buy's live watcher is not implemented yet. Costco and Target intervals apply across all regions combined, not independently per ZIP. The test suite is offline and uses synthetic inputs. The application package and its locked dependencies are separate from the standalone feasibility probe. See [system design](docs/design.md) for the eligibility contract.
 
 ## Pushover phone test (no retailer API key needed)
+
+Restock alert titles use the retailer name alone, or `Retailer | ZIP` for a regional watcher. The message
+starts with the pinned product listing URL, followed by the observed status and any retailer-specific details
+(Target location count, Best Buy selected store and missing markers). The existing supplementary listing link
+is also retained. Test alerts are explicitly labeled `TEST`. The configured search ZIP is included in regional
+Pushover alerts, not in committed configuration files.
 
 1. Sign in to [Pushover](https://pushover.net/). Copy your account's user key and register a dedicated application to obtain its API token (see [API guide](https://pushover.net/api)).
 2. Create `.env` from `.env.example` if it does not already exist; set `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` privately. No Best Buy key is needed for this command.
@@ -118,6 +124,27 @@ the next validated `outOfStock`. Malformed responses, wrong/duplicate product co
 access restrictions and throttling stop without alerting or retries; they never re-arm. No delivery eligibility or
 checkout availability is guaranteed. The HTML watcher remains available as a separate manual fallback, not an
 automatic retry after restrictions. This adapter has offline tests but no live validation by the implementation.
+
+## Target pickup-search inventory (experimental)
+
+The Target adapter queries only TCIN `90188801` using the permitted RedSky `fiats_v1` inventory source. It sends
+one search ZIP at a time, radius 50 miles, limit 20, `include_only_available_stores=true`, and requested quantity 1.
+Configure `TARGET_INVENTORY_KEY`, `TARGET_INVENTORY_VISITOR_ID`, and comma-separated `TARGET_INVENTORY_ZIPS`
+in the ignored `.env`; they are not committed. The source and cadence must be explicitly permitted before use.
+
+```powershell
+uv run --locked stock-monitor probe-target-inventory --confirm-permitted-access --interval 30
+uv run --locked stock-monitor watch-target-inventory --confirm-permitted-access --interval 30
+```
+
+The probe checks each configured search ZIP once, with no Pushover notification. The watcher alternates searches,
+waiting 30 seconds after each check (about 60 seconds per ZIP with two ZIPs). Each region has independent episode
+state; the first nonempty validated `locations` array alerts, and a validated empty array re-arms that region.
+The notification includes the search ZIP and count of returned stores, not the number of console units. Counts are
+capped by the requested limit of 20. This experimental rule deliberately does not require the per-store
+`order_pickup.availability_status` field to be `IN_STOCK`; a positive result is a reported location signal, not
+verified pickup eligibility, price or checkout availability. Malformed or duplicate locations, product identity
+mismatches, redirects, HTTP failures, access restrictions and throttling stop without retries. No shipping monitoring.
 
 ## Experimental Costco bundle diagnostic and watcher
 
@@ -256,7 +283,7 @@ After the automatic diagnostic succeeds, stop the previous Costco watcher to avo
 uv run --locked --extra browser stock-monitor watch-costco-browser --acknowledge-site-terms --all-regions --auto-zip
 ```
 
-This creates a single Chromium process with an independent non-persistent browser context per region. Startup is serial, with a minimum delay between opening contexts, and sends any initial possible-restock immediately. Subsequent reloads are serialized round-robin: default 60 seconds **between all Costco reloads**, meaning three regions each get a check about every three minutes plus rendering time. Opting into 30 seconds gives about 90 seconds per region plus rendering time; it is not three concurrent reloads. Increase `--interval` to reduce traffic. Each region has its own in-memory episode state, and alert messages use only its configuration index, not its actual ZIP. The process stops on failed navigation, lost delivery context, or a Pushover failure; other contexts aren't rotated in as a workaround for access blocks. Manual one-region mode remains available by omitting the new flags. The owner confirmed the one-region automatic ZIP diagnostic worked on Windows. Multi-context operation and a live positive stock event still require end-to-end verification.
+This creates a single Chromium process with an independent non-persistent browser context per region. Startup is serial, with a minimum delay between opening contexts, and sends any initial possible-restock immediately. Subsequent reloads are serialized round-robin: default 60 seconds **between all Costco reloads**, meaning three regions each get a check about every three minutes plus rendering time. Opting into 30 seconds gives about 90 seconds per region plus rendering time; it is not three concurrent reloads. Increase `--interval` to reduce traffic. Each region has its own in-memory episode state, and alert titles include the selected ZIP (sent to your configured Pushover account; never committed to Git). The process stops on failed navigation, lost delivery context, or a Pushover failure; other contexts aren't rotated in as a workaround for access blocks. Manual one-region mode remains available by omitting the new flags. The owner confirmed the one-region automatic ZIP diagnostic worked on Windows. Multi-context operation and a live positive stock event still require end-to-end verification.
 
 ### Shipping lookup failures
 
@@ -269,6 +296,57 @@ uv run --locked --extra browser stock-monitor probe-costco-browser --acknowledge
 ```
 
 Do not interact with the opened window. The output includes first-party response and 429 counts, the elapsed time and program phase when the first 429 was received, and a sanitized `Retry-After` delay if supplied. If the first 429 precedes all ZIP interaction, ZIP submission cannot have caused that particular response. These observations cannot establish the retailer's classification rule or which service returned the failure. No request endpoint, private ZIP, cookie, raw header, response body, browser fingerprint modification or replay is used or logged. A 429 ends the observation immediately; the diagnostic never schedules a retry.
+
+## Best Buy Firefox feasibility diagnostic (optional)
+
+Standalone HTTP requests to the observed GraphQL product and fulfillment endpoints timed out in the owner's
+terminal; an HTTPX public-page fetch also failed. These observations do not establish the cause. The optional
+Firefox diagnostic uses one normal, visible, signed-out navigation to the pinned public PS5 listing (SKU 6646419).
+Only use it if automated browser access to that listing is explicitly permitted. No alternate identities, saved
+profiles, challenge solving, retry, checkout, or alternate endpoint requests are implemented.
+
+```powershell
+uv sync --locked --extra browser
+uv run --locked --extra browser playwright install firefox
+uv run --locked --extra browser stock-monitor probe-bestbuy-browser --confirm-permitted-access
+```
+
+Add `--hold-open` to keep a successfully parsed Firefox window open for manual inspection of the normal public
+location controls. Press Enter in the terminal to close it. The browser remains signed out, and no further
+automated navigation or polling occurs during inspection.
+
+The original probe prints sanitized page-wide seller, price, cart, shipping, pickup and location markers without
+inferring stock or sending notifications. The regional option uses a separate signed-out browser context per
+configured search ZIP. Set the ignored local `.env` variable `BESTBUY_BROWSER_STORES` to comma-separated
+ZIPs to select the literal first returned store (including specialty stores), or `ZIP:Exact Store Name`
+pairs to pin specific stores instead.
+
+```powershell
+uv run --locked --extra browser stock-monitor probe-bestbuy-browser --regional --confirm-permitted-access
+uv run --locked --extra browser stock-monitor watch-bestbuy-browser --confirm-permitted-access
+```
+
+The regional probe does not require Pushover. The watcher uses existing Pushover credentials and the configured
+Best Buy polling interval (minimum 60 seconds after each completed concurrent polling cycle). All configured
+regions are checked in parallel, including initial store selection; this increases aggregate traffic relative to
+serial polling. Only enable the watcher if this cadence is permitted. Each context
+visits the public store locator, submits the ZIP, selects the configured store, and then navigates to SKU 6646419.
+ZIP entry uses ordinary keyboard events and verifies the entered value before submission. A visible invalid-ZIP
+message stops the check. Each region opens its browser page when the first concurrent cycle begins. On subsequent
+checks it retains that context and verifies the selected store. The browser stays visible.
+If a regional check fails, the probe reports the failed stage, HTTP status, and any observed access/throttling
+statuses. Add `--hold-open` to inspect the last rendered page even on failure; no further automated navigation
+occurs, and the window closes when Enter is pressed. Do not sign in or solve access challenges.
+
+The experimental restock heuristic is the **absence of any one** of these three SKU-specific DOM markers:
+the Unavailable button, Pickup not available for this item, Shipping not available for this item. All three present
+means unavailable. A potential-restock advisory is sent once per store episode; all three markers must return
+to re-arm it. The first-party seller, correct product and selected store must be present,
+and two observations must agree. The high-demand section may disappear on restock, so it is not required.
+A navigation failure, access restriction, unrecognized product or unstable
+observation stops the watcher without notification or retry. Missing signals are not positive availability proof;
+the shipping ZIP is not independently confirmed, and the in-stock layout has not yet been observed. The
+previously attempted API path and all other adapters remain available.
 
 ## Best Buy API feasibility probe (optional)
 

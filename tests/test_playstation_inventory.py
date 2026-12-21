@@ -9,7 +9,7 @@ from urllib.parse import parse_qs
 import httpx
 
 from stock_monitor.adapters.playstation_inventory import (
-    INVENTORY_URL, PRODUCT_CODE, PlayStationInventoryAdapter, parse_stock_status,
+    INVENTORY_URL, LISTING, PRODUCT_CODE, PlayStationInventoryAdapter, parse_stock_status,
 )
 from stock_monitor.adapters.public_page import PageSignal, ProbeStatus
 from stock_monitor.cli import main
@@ -89,8 +89,10 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sleep.await_count, 6)
         sleep.assert_awaited_with(60)
         self.assertEqual(len(messages), 2)
-        self.assertIn("not confirmed", messages[0]["message"][0])
-        self.assertIn("in stock", messages[1]["title"][0])
+        self.assertEqual(messages[0]["title"], ["PlayStation Direct"])
+        self.assertEqual(messages[0]["message"], [f"{LISTING.url}\nStatus updated to: lowStock"])
+        self.assertEqual(messages[1]["title"], ["PlayStation Direct"])
+        self.assertEqual(messages[1]["message"], [f"{LISTING.url}\nStatus updated to: inStock"])
 
 
 class CliTests(unittest.TestCase):

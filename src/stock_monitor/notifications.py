@@ -45,6 +45,18 @@ class PushoverMessage(BaseModel):
         return self
 
 
+def listing_notification(vendor: str, listing_url: str, status: str, *,
+                         location: str | None = None, details: tuple[str, ...] = (),
+                         high_priority: bool = False, test: bool = False) -> PushoverMessage:
+    """Consistent retailer-first alerts with the actionable listing at the top."""
+    title = vendor + (f" | {location}" if location is not None else "") + (" | TEST" if test else "")
+    return PushoverMessage(
+        title=title,
+        message="\n".join((listing_url, f"Status updated to: {status}", *details)),
+        url=listing_url, url_title="Open listing", priority=1 if high_priority else 0,
+    )
+
+
 class DeliveryStatus(StrEnum):
     QUEUED = "queued"
     REJECTED = "rejected"

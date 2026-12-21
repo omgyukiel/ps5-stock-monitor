@@ -5,7 +5,7 @@ import random
 from .adapters.costco_inventory import LISTING, CostcoInventoryAdapter
 from .listing_watch import watch_listing
 from .models import Availability, Vendor
-from .notifications import PushoverClient, PushoverMessage
+from .notifications import PushoverClient, listing_notification
 from .polling import DEFAULT_INTERVAL_SECONDS
 
 
@@ -36,13 +36,10 @@ async def watch_costco_inventory(
         adapter.probe, notifier, vendor=Vendor.COSTCO, retailer="Costco inventory",
         usable=lambda result: result.availability is not Availability.UNKNOWN,
         details=lambda result: f"availability: {result.availability.value}",
-        message=lambda result: PushoverMessage(
-            title="TEST - Costco inventory notification" if test_notification else "PS5 - Costco bundle in stock",
-            message=("TEST ONLY: Synthetic in-stock response. No live Costco inventory was checked."
-                     if test_notification else "The experimental Costco inventory endpoint reports the PS5 bundle in stock. "
-                     "Verify delivery eligibility and price at Costco before ordering."),
-            url=LISTING.url, url_title="Open Costco bundle",
-            priority=1 if high_priority else 0,
+        message=lambda result: listing_notification(
+            "Costco", LISTING.url, "in_stock (isAvailable=true)",
+            details=("TEST ONLY: Synthetic response; no live inventory checked.",) if test_notification else (),
+            high_priority=high_priority, test=test_notification,
         ),
         interval_seconds=interval_seconds, checks=checks, next_interval=next_interval,
     )

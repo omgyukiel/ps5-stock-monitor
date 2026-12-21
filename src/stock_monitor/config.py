@@ -142,3 +142,32 @@ def load_costco_inventory_client_id(env_file: Path) -> str:
     except (OSError, UnicodeError):
         pass
     raise ConfigError("Missing COSTCO_INVENTORY_CLIENT_ID. Set it in the local .env file or environment.")
+
+
+def load_target_inventory_settings(env_file: Path) -> tuple[str, str, tuple[str, ...]]:
+    try:
+        values = dotenv_values(env_file, interpolate=False) if env_file.is_file() else {}
+        def value(name):
+            return os.environ.get(name, values.get(name) or "").strip()
+        key, visitor_id = value("TARGET_INVENTORY_KEY"), value("TARGET_INVENTORY_VISITOR_ID")
+        zips = tuple(code.strip() for code in value("TARGET_INVENTORY_ZIPS").split(","))
+        if (key and visitor_id and 1 <= len(zips) <= 3 and len(set(zips)) == len(zips)
+                and all(re.fullmatch(r"[0-9]{5}", code) for code in zips)):
+            return key, visitor_id, zips
+    except (OSError, UnicodeError):
+        pass
+    raise ConfigError("Set TARGET_INVENTORY_KEY, TARGET_INVENTORY_VISITOR_ID and up to three distinct "
+                      "comma-separated TARGET_INVENTORY_ZIPS locally.")
+
+def load_bestbuy_browser_stores(env_file: Path) -> tuple[tuple[str, str | None], ...]:
+    try:
+        values = dotenv_values(env_file, interpolate=False) if env_file.is_file() else {}
+        raw = os.environ.get("BESTBUY_BROWSER_STORES", values.get("BESTBUY_BROWSER_STORES") or "")
+        stores = tuple(tuple(part.strip() for part in entry.split(":", 1)) for entry in raw.split(","))
+        if (1 <= len(stores) <= 3
+                and all(re.fullmatch(r"[0-9]{5}", entry[0]) and (len(entry) == 1 or entry[1]) for entry in stores)
+                and len({entry[0] for entry in stores}) == len(stores)):
+            return tuple((entry[0], entry[1] if len(entry) == 2 else None) for entry in stores)
+    except (OSError, UnicodeError):
+        pass
+    raise ConfigError("Set BESTBUY_BROWSER_STORES locally as comma-separated ZIPs (or ZIP:Exact Store Name pairs).")

@@ -8,12 +8,15 @@ from pathlib import Path
 
 import httpx
 
+from .adapters.bestbuy_browser import BestBuyBrowserAdapter
+from .bestbuy_browser_watch import BestBuyRegionalBrowserAdapter, watch_bestbuy_regions
 from .adapters.costco import CostcoAdapter, CostcoProbeResult
 from .adapters.costco_browser import CostcoBrowserAdapter, ZipSelection, ready
 from .adapters.costco_inventory import CostcoInventoryAdapter
 from .adapters.playstation import PlayStationAdapter, ProbeStatus
 from .adapters.playstation_inventory import PlayStationInventoryAdapter
-from .config import ConfigError, load_config, load_costco_inventory_client_id, load_pushover_credentials
+from .adapters.target_inventory import TargetInventoryAdapter
+from .config import ConfigError, load_bestbuy_browser_stores, load_config, load_costco_inventory_client_id, load_pushover_credentials, load_target_inventory_settings
 from .costco_watch import CostcoRegionMonitor, watch_costco, watch_costco_regions
 from .costco_inventory_watch import validate_inventory_interval_range, watch_costco_inventory
 from .models import Vendor
@@ -22,6 +25,7 @@ from .playstation_watch import watch_playstation
 from .playstation_inventory_watch import watch_playstation_inventory
 from .polling import DEFAULT_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, validate_interval
 from .simulation import run_simulation
+from .target_inventory_watch import watch_target_inventory
 
 
 def add_interval_argument(parser: argparse.ArgumentParser, vendor: Vendor) -> None:
@@ -109,6 +113,31 @@ def build_parser() -> argparse.ArgumentParser:
                                     help="Send one labeled TEST phone alert using synthetic Costco inventory")
     inventory_test.add_argument("--env-file", type=Path, default=Path(".env"))
     inventory_test.add_argument("--high-priority", action="store_true")
+    bestbuy_browser = sub.add_parser("probe-bestbuy-browser", help="One visible Firefox Best Buy product-page diagnostic")
+    bestbuy_browser.add_argument("--confirm-permitted-access", action="store_true",
+                                 help="Confirm permission for automated browser access to the listing")
+    bestbuy_browser.add_argument("--hold-open", action="store_true",
+                                 help="Keep the diagnostic window open for inspection until Enter (including regional failures)")
+    bestbuy_browser.add_argument("--regional", action="store_true", help="Select configured stores and check SKU-specific markers")
+    bestbuy_watch = sub.add_parser("watch-bestbuy-browser", help="Watch Best Buy SKU markers across configured stores")
+    bestbuy_watch.add_argument("--confirm-permitted-access", action="store_true")
+    bestbuy_watch.add_argument("--high-priority", action="store_true")
+    for command in (bestbuy_browser, bestbuy_watch):
+        command.add_argument("--env-file", type=Path, default=Path(".env"))
+        command.add_argument("--config", type=Path, default=None)
+        add_interval_argument(command, Vendor.BESTBUY)
+    for command, description in (
+        ("probe-target-inventory", "Check Target pickup-search inventory once per configured ZIP; no alerts"),
+        ("watch-target-inventory", "Watch Target pickup-search inventory across configured ZIPs"),
+    ):
+        target = sub.add_parser(command, help=description)
+        target.add_argument("--confirm-permitted-access", action="store_true",
+                            help="Confirm permission for this exact automated source and cadence")
+        target.add_argument("--env-file", type=Path, default=Path(".env"))
+        add_interval_argument(target, Vendor.TARGET)
+        target.add_argument("--config", type=Path, default=None)
+        if command.startswith("watch"):
+            target.add_argument("--high-priority", action="store_true")
     for command, help_text in (
         ("probe-costco-browser", "Render a signed-out Costco page and check one selected delivery region"),
         ("watch-costco-browser", "Watch one user-selected Costco delivery region in a dedicated browser"),
@@ -374,6 +403,46 @@ async def test_costco_inventory_notification(args: argparse.Namespace) -> int:
         )
 
 
+async def run_target_inventory(args: argparse.Namespace, *, watch: bool) -> int:
+    if not args.confirm_permitted_access:
+        print("Established permission is required; use --confirm-permitted-access only if authorized.")
+        return 2
+    if not valid_interval_override(Vendor.TARGET, args.interval):
+        return 2
+    try:
+        key, visitor, zip_codes = load_target_inventory_settings(args.env_file)
+        config_path = args.config or Path("config/monitor.local.yaml")
+        if args.config is not None or config_path.exists():
+            interval = load_config(config_path).poll_interval(Vendor.TARGET, args.interval)
+        else:
+            interval = args.interval if args.interval is not None else 30
+        credentials = load_pushover_credentials(args.env_file) if watch else None
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}")
+        return 2
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+    async with httpx.AsyncClient(follow_redirects=False) as retailer_http:
+        adapter = TargetInventoryAdapter(retailer_http, key, visitor)
+        if watch:
+            print(f"Target pickup-search watcher: {len(zip_codes)} ZIPs, 50-mile radius, "
+                  f"one request every {interval}s after completion, round-robin. Ctrl+C to stop.", flush=True)
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as push_http:
+                return await watch_target_inventory(adapter, PushoverClient(push_http, credentials),
+                    search_zips=zip_codes, interval_seconds=interval, high_priority=args.high_priority)
+        for index, zip_code in enumerate(zip_codes):
+            if index:
+                await asyncio.sleep(interval)
+            result = await adapter.probe(zip_code)
+            print(f"Target ZIP: {zip_code}; request: {result.status.value}; HTTP: {result.http_status or 'n/a'}; "
+                  f"availability: {result.availability.value}; available locations: {result.location_count}")
+            if result.status is not ProbeStatus.PARSED:
+                print("Stopped; no automatic retry or alternate endpoint.")
+                return 1
+    print("No pickup eligibility verification or notification.")
+    return 0
+
+
 def print_costco_diagnostic(result: CostcoProbeResult, *, browser: bool = False) -> None:
     source = "rendered browser" if browser else "public"
     print(f"Costco {source} bundle listing diagnostic (no stock alert).")
@@ -408,6 +477,93 @@ def print_costco_diagnostic(result: CostcoProbeResult, *, browser: bool = False)
         print("No ZIP values printed or delivery guarantee. Displayed region may be unverified.")
     else:
         print("Configured ZIPs were not sent or printed. No delivery guarantee or notification.")
+
+
+async def probe_bestbuy_browser(confirmed: bool, hold_open: bool = False) -> int:
+    if not confirmed:
+        print("Established permission is required; use --confirm-permitted-access only if authorized.")
+        return 2
+    try:
+        from playwright.async_api import Error, async_playwright
+    except ImportError:
+        print("Install the optional browser extra: uv sync --locked --extra browser")
+        return 2
+    try:
+        async with async_playwright() as playwright, AsyncExitStack() as stack:
+            browser = await playwright.firefox.launch(headless=False)
+            stack.push_async_callback(browser.close)
+            context = await browser.new_context(accept_downloads=False)
+            stack.push_async_callback(context.close)
+            print("One visible signed-out Firefox navigation. Do not sign in or solve access challenges.", flush=True)
+            result = await BestBuyBrowserAdapter(await context.new_page()).probe()
+            print(f"Request result: {result.status.value}; HTTP: {result.http_status or 'n/a'}")
+            print(f"First-party access/throttling statuses: {result.blocked_response_statuses or 'none observed'}")
+            print(f"PS5 product heading matched: {result.product_heading}")
+            print(f"Sold-by-Best-Buy text marker: {result.first_party_marker}")
+            print(f"Price text present: {result.price_marker}")
+            print(f"Add to Cart controls on page: {result.add_to_cart_controls}")
+            print(f"Unavailable text present: {result.unavailable_marker}")
+            print(f"Shipping / pickup / location text: {result.shipping_marker} / {result.pickup_marker} / {result.location_marker}")
+            print("Page-wide clues only; no stock alert, verified location, automatic retry or checkout.")
+            if hold_open and result.status is ProbeStatus.PARSED:
+                print("Firefox is open for manual inspection. Remain signed out; do not solve challenges.", flush=True)
+                try:
+                    await asyncio.to_thread(input, "Press Enter here to close Firefox. ")
+                except EOFError:
+                    pass
+            return int(result.status is not ProbeStatus.PARSED)
+    except Error:
+        print("Firefox startup or navigation failed. Install Firefox with: uv run --locked --extra browser playwright install firefox")
+        return 1
+
+
+async def run_bestbuy_regions(args: argparse.Namespace, *, watch: bool) -> int:
+    if not args.confirm_permitted_access:
+        print("Established permission is required; use --confirm-permitted-access only if authorized.")
+        return 2
+    if not valid_interval_override(Vendor.BESTBUY, args.interval):
+        return 2
+    try:
+        stores = load_bestbuy_browser_stores(args.env_file)
+        config_path = args.config or Path("config/monitor.local.yaml")
+        interval = (load_config(config_path).poll_interval(Vendor.BESTBUY, args.interval)
+                    if args.config is not None or config_path.exists()
+                    else args.interval or DEFAULT_INTERVAL_SECONDS)
+        credentials = load_pushover_credentials(args.env_file) if watch else None
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}")
+        return 2
+    try:
+        from playwright.async_api import Error, async_playwright
+    except ImportError:
+        print("Install the optional browser extra: uv sync --locked --extra browser")
+        return 2
+    try:
+        async with async_playwright() as playwright, AsyncExitStack() as stack:
+            browser = await playwright.firefox.launch(headless=False)
+            stack.push_async_callback(browser.close)
+            adapters = []
+            for zip_code, store in stores:
+                context = await browser.new_context(accept_downloads=False)
+                stack.push_async_callback(context.close)
+                adapters.append(BestBuyRegionalBrowserAdapter(None, zip_code, store, context=context))
+            print(f"Best Buy: {len(stores)} isolated store contexts, checked concurrently; "
+                  f"{interval}s between completed polling cycles. Remain signed out.", flush=True)
+            if watch:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False) as push_http:
+                    return await watch_bestbuy_regions(adapters, PushoverClient(push_http, credentials),
+                        interval_seconds=interval, high_priority=args.high_priority)
+            result = await watch_bestbuy_regions(adapters, None, interval_seconds=interval, checks=len(adapters))
+            if args.hold_open:
+                print("Browser paused for visual inspection only. Do not sign in or solve challenges.", flush=True)
+                try:
+                    await asyncio.to_thread(input, "Press Enter here to close Firefox. ")
+                except EOFError:
+                    pass
+            return result
+    except Error:
+        print("Firefox startup or navigation failed. Install Firefox with: uv run --locked --extra browser playwright install firefox")
+        return 1
 
 
 async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
@@ -505,10 +661,11 @@ async def run_costco_browser(args: argparse.Namespace, *, watch: bool) -> int:
                     return await watch_costco(
                         adapter, notifier, interval_seconds=interval,
                         high_priority=args.high_priority, require_selected_region=True,
+                        zip_code=config.locations.zip_codes[index - 1],
                     )
                 # Consume the first matching observation immediately, including
                 # any initial possible-restock before opening other contexts.
-                region = CostcoRegionMonitor(index, adapter)
+                region = CostcoRegionMonitor(index, adapter, zip_code=config.locations.zip_codes[index - 1])
                 if not await region.consume(result, notifier, high_priority=args.high_priority):
                     return 1
                 regions.append(region)
@@ -542,6 +699,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "probe-playstation":
         return asyncio.run(probe_playstation(args.acknowledge_site_terms))
+    if args.command in {"probe-bestbuy-browser", "watch-bestbuy-browser"}:
+        try:
+            if args.command == "watch-bestbuy-browser" or args.regional:
+                return asyncio.run(run_bestbuy_regions(args, watch=args.command == "watch-bestbuy-browser"))
+            return asyncio.run(probe_bestbuy_browser(args.confirm_permitted_access, args.hold_open))
+        except KeyboardInterrupt:
+            print("Best Buy diagnostic stopped.")
+            return 0
     if args.command == "probe-playstation-inventory":
         return asyncio.run(probe_playstation_inventory(args.confirm_permitted_access))
     if args.command in {"watch-playstation", "watch-playstation-inventory"}:
@@ -564,6 +729,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
     if args.command == "test-costco-inventory-notification":
         return asyncio.run(test_costco_inventory_notification(args))
+    if args.command in {"probe-target-inventory", "watch-target-inventory"}:
+        try:
+            return asyncio.run(run_target_inventory(args, watch=args.command == "watch-target-inventory"))
+        except KeyboardInterrupt:
+            print("Target watcher stopped.")
+            return 0
     if args.command in {"probe-costco-browser", "watch-costco-browser"}:
         try:
             return asyncio.run(run_costco_browser(args, watch=args.command == "watch-costco-browser"))

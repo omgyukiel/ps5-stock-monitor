@@ -62,7 +62,7 @@ class ConfigTests(unittest.TestCase):
     def test_polling_minimums_and_strict_integer(self):
         for vendor, invalid in (
             ("costco", 29), ("costco", True), ("costco", "30"), ("costco", 30.5),
-            ("playstation", 59), ("bestbuy", 30), ("target", 30),
+            ("playstation", 59), ("bestbuy", 30), ("target", 29),
         ):
             with self.subTest(vendor=vendor, invalid=invalid):
                 data = config_data()

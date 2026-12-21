@@ -4,29 +4,23 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from .adapters.costco import LISTING, CostcoAdapter, CostcoProbeResult, LocationMatch
+from .adapters.costco import LISTING, CostcoAdapter, CostcoProbeResult
 from .adapters.costco_browser import CostcoBrowserAdapter, ready
 from .listing_watch import ListingEpisode, watch_listing
 from .models import Vendor
-from .notifications import PushoverClient, PushoverMessage
+from .notifications import PushoverClient, PushoverMessage, listing_notification
 from .polling import DEFAULT_INTERVAL_SECONDS, validate_interval
 
 
 def costco_message(
     result: CostcoProbeResult, *, high_priority: bool = False, region: int | None = None,
+    zip_code: str | None = None,
 ) -> PushoverMessage:
-    context = (
-        "The displayed delivery region matches your configuration."
-        if result.location_match is LocationMatch.CONFIGURED
-        else "The displayed delivery region is not confirmed as one of yours."
-    )
-    region_label = f" (region #{region})" if region is not None else ""
-    return PushoverMessage(
-        title=f"PS5 — Possible Costco bundle delivery restock{region_label}",
-        message="Costco's bundle page shows a possible delivery availability change. "
-                f"{context} Verify stock, price, and your delivery ZIP on Costco before ordering.",
-        url=LISTING.url, url_title="Open Costco bundle",
-        priority=1 if high_priority else 0,
+    return listing_notification(
+        "Costco", LISTING.url, "possible restock",
+        location=zip_code or (f"Region #{region}" if region is not None else None),
+        details=(f"Delivery clue: {result.delivery_clue.value}", f"Location match: {result.location_match.value}"),
+        high_priority=high_priority,
     )
 
 
@@ -38,6 +32,7 @@ async def watch_costco(
     high_priority: bool = False,
     checks: int | None = None,
     require_selected_region: bool = False,
+    zip_code: str | None = None,
 ) -> int:
     return await watch_listing(
         adapter.probe, notifier, vendor=Vendor.COSTCO, retailer="Costco",
@@ -47,7 +42,7 @@ async def watch_costco(
                                f"location match: {result.location_match.value}, "
                                f"shipping lookup error: {result.delivery_lookup_error_seen}, "
                                f"first-party fetch errors: {result.browser_fetch_error_statuses}",
-        message=lambda result: costco_message(result, high_priority=high_priority),
+        message=lambda result: costco_message(result, high_priority=high_priority, zip_code=zip_code),
         interval_seconds=interval_seconds, checks=checks,
     )
 
@@ -58,6 +53,7 @@ class CostcoRegionMonitor:
     number: int
     adapter: CostcoBrowserAdapter
     episode: ListingEpisode = field(default_factory=ListingEpisode)
+    zip_code: str | None = field(default=None, repr=False)
 
     async def consume(
         self, result: CostcoProbeResult, notifier: PushoverClient, *, high_priority: bool,
@@ -76,7 +72,7 @@ class CostcoRegionMonitor:
               f"location match: {result.location_match.value})", flush=True)
         if self.episode.observe(result.page_signal):
             delivery = await notifier.send(
-                costco_message(result, high_priority=high_priority, region=self.number)
+                costco_message(result, high_priority=high_priority, region=self.number, zip_code=self.zip_code)
             )
             if not delivery.accepted:
                 print(f"Pushover delivery not confirmed: {delivery.status.value}. "

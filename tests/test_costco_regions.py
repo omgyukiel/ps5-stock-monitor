@@ -21,8 +21,8 @@ class RegionalTests(unittest.IsolatedAsyncioTestCase):
         adapter = AsyncMock()
         notifier = AsyncMock()
         notifier.send.return_value = DeliveryResult(DeliveryStatus.QUEUED, 200)
-        region1 = CostcoRegionMonitor(1, adapter)
-        region2 = CostcoRegionMonitor(2, adapter)
+        region1 = CostcoRegionMonitor(1, adapter, zip_code="00001")
+        region2 = CostcoRegionMonitor(2, adapter, zip_code="00002")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(await region1.consume(result(1), notifier, high_priority=False))
             self.assertTrue(await region1.consume(result(1), notifier, high_priority=False))
@@ -31,7 +31,7 @@ class RegionalTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await region1.consume(result(1), notifier, high_priority=False))
         self.assertEqual(notifier.send.await_count, 3)
         titles = [call.args[0].title for call in notifier.send.await_args_list]
-        self.assertEqual([title.split("#")[-1] for title in titles], ["1)", "2)", "1)"])
+        self.assertEqual(titles, ["Costco | 00001", "Costco | 00002", "Costco | 00001"])
 
     async def test_round_robin_spaces_all_reloads(self):
         order = []

@@ -2,8 +2,8 @@
 
 from .adapters.playstation_inventory import LISTING, PlayStationInventoryAdapter, PlayStationInventoryResult
 from .listing_watch import watch_listing
-from .models import Availability, Vendor
-from .notifications import PushoverClient, PushoverMessage
+from .models import Vendor
+from .notifications import PushoverClient, PushoverMessage, listing_notification
 from .polling import DEFAULT_INTERVAL_SECONDS
 
 
@@ -11,14 +11,8 @@ async def watch_playstation_inventory(adapter: PlayStationInventoryAdapter, noti
                                      interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
                                      high_priority: bool = False, checks: int | None = None) -> int:
     def message(result: PlayStationInventoryResult) -> PushoverMessage:
-        in_stock = result.availability is Availability.IN_STOCK
-        return PushoverMessage(
-            title="PS5 - PlayStation Direct in stock" if in_stock else "PS5 - PlayStation Direct stock status changed",
-            message=(f"Inventory status: {result.stock_status}. "
-                     + ("The endpoint reports in stock. " if in_stock else "Unfamiliar stock status; stock is not confirmed. ")
-                     + "Verify delivery eligibility and price on PlayStation Direct before ordering."),
-            url=LISTING.url, url_title="Open official console listing", priority=1 if high_priority else 0,
-        )
+        return listing_notification("PlayStation Direct", LISTING.url, str(result.stock_status),
+                                    high_priority=high_priority)
     return await watch_listing(
         adapter.probe, notifier, vendor=Vendor.PLAYSTATION, retailer="PlayStation Direct inventory",
         usable=lambda result: result.stock_status is not None,
